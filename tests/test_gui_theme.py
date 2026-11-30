@@ -146,16 +146,17 @@ def test_severity_mapping_covers_the_log_levels_it_claims() -> None:
     assert theme.log_severity_status("plain line") is theme.STATUS_NEUTRAL
 
 
-def test_jhenghei_leads_the_font_stack() -> None:
-    """The CJK face must come first, as it does on the line.
+def test_font_stack_matches_the_line() -> None:
+    """The CIS stack, in the order the inference GUI uses it on the line.
 
-    With Segoe UI first -- as this tool had it -- Latin glyphs and digits
-    render from a different face than they do in the inference GUI, so one
-    batch number can look like two different numbers in two windows.
+    With another face first, Latin glyphs and digits render differently than
+    they do in the inference GUI, so one batch number can look like two
+    different numbers in two windows. Calibri carries no CJK glyphs, so
+    JhengHei must follow it in the same stack.
     """
     families = [part.strip().strip('"') for part in theme.FONT_FAMILY.split(",")]
-    assert families[0] == "Microsoft JhengHei", families
-    # The single-family constant the Qt APIs take must be the same face the
-    # stylesheet asks for first, or the application font and the sheet
-    # disagree again -- which is the state this replaced.
+    assert families == ["Calibri", "Microsoft JhengHei"], families
+    # The family list the Qt APIs take must be the stack the stylesheet asks
+    # for, or the application font and the sheet disagree again.
+    assert list(theme.FONT_FAMILIES) == families
     assert theme.FONT_FAMILY_PRIMARY == families[0]
