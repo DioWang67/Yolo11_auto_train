@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import tempfile
 import time
@@ -13,8 +14,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 
 DEFAULT_HEARTBEAT_TIMEOUT_SECONDS = 45.0
+DEPLOYMENT_MANIFEST_NAME = "deployment_manifest.yaml"
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 REMOTE_LOCK_RECOVERY_SECONDS = 10 * 60.0
 
 
@@ -417,3 +422,43 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def deployed_model_record(
+    inference_models_dir: Path,
+    product: str,
+    area: str,
+    job_id: str,
+) -> dict[str, str]:
+    """Name the weights this job deployed, for its ``status.json``.
+
+    Read from the station's ``deployment_manifest.yaml`` and returned only when
+    the manifest's ``training_job_id`` is this job: a later deploy or an
+    engineering import also rewrites the manifest, and a status that named
+    their weights would misreport this job. Without this record the inference
+    station could only guess that the newest deployed job was the one on disk.
+
+    Returns ``{}`` when the manifest is missing, unreadable, from another job,
+    or lacks a version or a valid SHA-256.
+    """
+    job = str(job_id or "").strip()
+    if not job or not _is_plain_name(product) or not _is_plain_name(area):
+        return {}
+    manifest_path = Path(inference_models_dir) / product / area / "yolo" / DEPLOYMENT_MANIFEST_NAME
+    try:
+        payload = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(payload, dict) or str(payload.get("training_job_id") or "").strip() != job:
+        return {}
+    version = str(payload.get("deployed_version") or "").strip()
+    weight_sha256 = str(payload.get("weight_sha256") or "").strip().lower()
+    if not version or not _SHA256_RE.fullmatch(weight_sha256):
+        return {}
+    return {"deployed_version": version, "deployed_weight_sha256": weight_sha256}
+
+
+def _is_plain_name(value: str) -> bool:
+    """Reject anything that could step outside the models directory."""
+    text = str(value or "")
+    return bool(text) and text not in {".", ".."} and "/" not in text and "\\" not in text

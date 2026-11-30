@@ -1094,11 +1094,26 @@ class MainWindow(QMainWindow):
                     message="模型更新已停止",
                 )
             else:
+                from picture_tool.operator_job import deployed_model_record
+
+                # Name the weights this job put on disk, so the inference
+                # station can tell whether *this* job's model is the one live.
+                deployed = (
+                    deployed_model_record(
+                        operator_handoff.inference_models_dir,
+                        operator_target.product,
+                        operator_target.area,
+                        operator_handoff.job_id,
+                    )
+                    if operator_handoff is not None
+                    else {}
+                )
                 self._publish_operator_status(
                     state="deployed",
                     message="模型訓練、驗證與部署已完成",
                     progress=100,
                     pending_count=0,
+                    **deployed,
                 )
             self._release_operator_training_lock()
             self._stop_operator_job_heartbeat()

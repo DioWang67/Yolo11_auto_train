@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- 補訓工作標成「部署完成」時，`status.json` 會記下這次部署的 `deployed_version`
+  與 `deployed_weight_sha256`。只有部署清單的 `training_job_id` 就是這筆工作時才
+  記錄，避免把之後的部署或工程匯入的權重算到這筆頭上
+  （`picture_tool.operator_job.deployed_model_record`）。推論站據此判斷「這筆」
+  補訓的模型是否已上線，不必再假設最新一筆就是站上的那一份。
 - 顏色關卡與推論端執行期之間新增跨實作一致性測試。兩者是各自獨立的程式碼，
   卻在把關同一個產品，任何一邊的判定規則移動而另一邊沒有，就會讓模型通過關卡
   卻在產線表現不同，而兩個 repo 各自都看不到。兩邊共用一份逐位元相同的
@@ -27,6 +32,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   sets used by Picture Tool.
 
 ### Changed
+- `docs/SEAMLESS_WORKFLOW.md` 不再宣稱部署後下一次檢測就載入新模型：有生效中
+  檢測發版的產品，檢測讀的是發版固定的設定，要在主 GUI「工程控制台 → 模型補訓」
+  驗收候選發版並上線後才會切換。
 - ML 套件整組升級（2026-10）：Python 3.11、torch 2.13.0／torchvision 0.28.0、lightning 2.6.6、
   anomalib 1.2.0 → 2.7.0、ultralytics 8.3.253、OpenCV（含 headless）4.11.0.86；numpy 維持 1.26.4，
   onnxruntime 維持 1.23.2。imgaug（無修補版的 CVE，只有 anomalib 1.x 需要）與 onnxsim 移除，改用
