@@ -134,6 +134,14 @@ class WorkerThread(QThread):
         except (PipelineError, RuntimeError, OSError, ValueError) as exc:  # pragma: no cover
             logger.exception(f"Pipeline execution failed: {exc}")
             self.error_occurred.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 - the thread boundary; see below
+            # Anything else used to escape run(): the thread died, no error
+            # was emitted, and a background worker exited 0 with its job still
+            # saying "training" (an MLflow setup error did exactly that). This
+            # is the one place a catch-all belongs: nothing above it can mark
+            # the job failed if this does not.
+            logger.exception(f"Pipeline execution failed unexpectedly: {exc}")
+            self.error_occurred.emit(f"{type(exc).__name__}: {exc}")
         finally:
             base_logger.removeHandler(handler)
             yolo_logger.removeHandler(handler)

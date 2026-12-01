@@ -69,6 +69,12 @@ class MLflowTracker(ExperimentTracker):
                 # Default to absolute path ./mlruns to avoid CWD issues with YOLO. Use POSIX for URI compatibility on Windows.
                 from pathlib import Path
                 mlruns = Path("mlruns").resolve().as_posix()
+                # MLflow 3.x refuses the file store unless told otherwise, and
+                # the refusal surfaced as a worker that quit at the first
+                # training step: since the 2026-10-19 stack upgrade (mlflow
+                # 3.17) no YOLO job could train in the locked environment.
+                # ./mlruns is this project's existing store, so opt in.
+                os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
                 mlflow.set_tracking_uri(f"file:///{mlruns}")
 
             mlflow.set_experiment(experiment_name)
