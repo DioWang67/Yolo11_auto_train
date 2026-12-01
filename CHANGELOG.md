@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+- 訓練工具的配色與字型跟著推論端改用公司 CIS：主要按鈕由綠色改為 SINBON Blue
+  （綠色只代表 OK），OK / 警告 / NG / 資訊的文字、底色與邊框改用推論端
+  `app/gui/theme.py` 的同一組值，字型改為 Calibri + 微軟正黑體（應用程式字型用
+  family 清單設定，避免 Calibri 沒有中文字時落到系統的明體）。只改
+  `gui/theme.py` 的數值，各畫面仍只引用 token。
+
 ### Added
 - 新增 `new_model` 工作類型（schema-6 handoff 的 `job_kind`），由推論站工程控制台的
   「新模型」頁送出：用工程人員自己挑選、標註的圖片，從 `models/yolo11n.pt` 訓練一個

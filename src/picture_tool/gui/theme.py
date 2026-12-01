@@ -5,7 +5,10 @@ line (``yolo11_inference``) and this training tool. They were drifting into
 opposite visual languages -- the inference GUI is light, this tool was a dark
 GitHub theme -- so an operator moving between them had to re-learn which colour
 meant "go" and which meant "stop". The tokens below are the inference GUI's own
-values, read out of its stylesheets, so the two now agree.
+values, so the two agree. Since 2026-11-30 both follow the company CIS: the
+inference GUI keeps them in ``yolo11_inference/app/gui/theme.py`` (SINBON Blue
+primary; CIS green / red / orange for OK / NG / warning, each with a text colour
+that passes WCAG contrast; Calibri with Microsoft JhengHei).
 
 Why a module instead of a ``.qss`` file: the colours are needed from Python as
 well. Roughly forty ``setStyleSheet`` calls across this package set a label's
@@ -24,11 +27,9 @@ config editor surfaces, the operator workflow panel -- rebuilt from these same
 tokens.
 
 Source of each value, for anyone checking a drift:
-``yolo11_inference/app/gui/main_window.py`` (window, font, buttons, combo box,
-group box), ``app/gui/panels/info_panel.py`` (log console),
-``app/gui/widgets.py`` (status washes, content text area),
-``app/gui/color_preflight_dialog.py`` (OK/WARN/NG),
-``app/gui/review_selection_gallery.py`` (list).
+``yolo11_inference/app/gui/theme.py`` -- ``CANVAS``, ``SURFACE``, ``TEXT``,
+``TEXT_MUTED``, ``BORDER``/``BORDER_STRONG``, ``PRIMARY*``, and the ``OK`` /
+``WARN`` / ``NG`` / ``INFO`` tones.
 """
 
 from __future__ import annotations
@@ -39,74 +40,73 @@ from typing import NamedTuple
 # Surfaces
 # --------------------------------------------------------------------------
 #: Application background, behind every page.
-SURFACE_APP = "#f4f6f8"
+SURFACE_APP = "#F2F3F5"
 #: Cards, group boxes, dialogs -- anything holding content.
 SURFACE_CARD = "#ffffff"
 #: Default button face and other quiet raised surfaces.
-SURFACE_MUTED = "#eef2f6"
+SURFACE_MUTED = "#F2F3F5"
 #: Log and other monospace read-only views.
-SURFACE_CONSOLE = "#f8f9fa"
+SURFACE_CONSOLE = "#F2F3F5"
 #: List backgrounds, one step off the card.
-SURFACE_LIST = "#f6f8fb"
+SURFACE_LIST = "#F2F3F5"
 #: Disabled control face.
-SURFACE_DISABLED = "#d9e2ec"
+SURFACE_DISABLED = "#E6E8EB"
 
 # --------------------------------------------------------------------------
 # Text
 # --------------------------------------------------------------------------
-TEXT_PRIMARY = "#1f2933"
-TEXT_HEADING = "#334e68"
+TEXT_PRIMARY = "#333333"
+TEXT_HEADING = "#333333"
 #: Hints, secondary lines, path previews -- present but not competing.
-TEXT_MUTED = "#6b7280"
+TEXT_MUTED = "#808080"
 #: On a filled primary/danger action.
 TEXT_ON_ACCENT = "#ffffff"
-TEXT_DISABLED = "#829ab1"
+TEXT_DISABLED = "#9A9A9A"
 #: Body text inside a list item.
-TEXT_LIST_ITEM = "#243447"
+TEXT_LIST_ITEM = "#333333"
 
 # --------------------------------------------------------------------------
 # Banner
 #
-# The inference GUI puts prominent instructions on a dark band with white
-# text -- the same declaration appears verbatim at the top of four of its
-# dialogs. It is the one deliberately dark surface in an otherwise light
-# application, so a light "notice" treatment here would read as a different
-# kind of message than the same instruction does on the line.
+# The inference GUI puts prominent instructions on a filled band with white
+# text -- SINBON Blue since the CIS theme. It is the one deliberately strong
+# surface in an otherwise light application, so a light "notice" treatment
+# here would read as a different kind of message than the same instruction
+# does on the line.
 # --------------------------------------------------------------------------
-SURFACE_BANNER = "#243447"
+SURFACE_BANNER = "#00558C"
 TEXT_ON_BANNER = "#ffffff"
 
 # --------------------------------------------------------------------------
 # Borders
 # --------------------------------------------------------------------------
-BORDER_BUTTON = "#cbd5df"
-BORDER_INPUT = "#bcccdc"
+BORDER_BUTTON = "#B2B2B2"
+BORDER_INPUT = "#B2B2B2"
 #: Group boxes, dividers, and the disabled button's own edge.
-BORDER_DIVIDER = "#d9e2ec"
-BORDER_CONSOLE = "#dee2e6"
-BORDER_LIST = "#d0d5dd"
-BORDER_LIST_ITEM = "#c8d0da"
+BORDER_DIVIDER = "#D9DCE1"
+BORDER_CONSOLE = "#D9DCE1"
+BORDER_LIST = "#D9DCE1"
+BORDER_LIST_ITEM = "#D9DCE1"
 #: Hover emphasis on an otherwise quiet edge.
-BORDER_STRONG = "#9fb0c3"
+BORDER_STRONG = "#7CA2C9"
 
 # --------------------------------------------------------------------------
 # Actions
 #
-# The inference GUI has exactly three: a filled green primary, a filled red
-# danger, and a white bordered secondary. It has no fourth "success" tier --
-# its primary *is* green -- so a second green button would collide with the
-# main action rather than rank below it.
+# The inference GUI has exactly three: a filled SINBON Blue primary, a filled
+# red danger, and a white bordered secondary. Green means OK and nothing else,
+# so no action is green.
 # --------------------------------------------------------------------------
-ACTION_PRIMARY = "#16794c"
-ACTION_PRIMARY_HOVER = "#12643f"
-ACTION_DANGER = "#b42318"
-ACTION_DANGER_HOVER = "#971d14"
-ACTION_SECONDARY_TEXT = "#243b53"
-BUTTON_HOVER = "#e4ebf2"
-BUTTON_PRESSED = "#d7e1ec"
+ACTION_PRIMARY = "#00558C"
+ACTION_PRIMARY_HOVER = "#004775"
+ACTION_DANGER = "#E5352C"
+ACTION_DANGER_HOVER = "#C92A22"
+ACTION_SECONDARY_TEXT = "#00558C"
+BUTTON_HOVER = "#E5EEF4"
+BUTTON_PRESSED = "#D4E2EC"
 #: Selection emphasis inside lists, from the inference GUI's gallery.
-SELECTION_HOVER = "#5b8fc9"
-SELECTION_ACTIVE = "#2563a6"
+SELECTION_HOVER = "#7CA2C9"
+SELECTION_ACTIVE = "#00558C"
 
 
 class SemanticColor(NamedTuple):
@@ -123,13 +123,13 @@ class SemanticColor(NamedTuple):
 
 
 #: A check that passed, a valid path, a completed step.
-STATUS_OK = SemanticColor("#237a3b", "#edf7ed", "#7bc47f")
+STATUS_OK = SemanticColor("#3D6B21", "#EEF6E8", "#B5D89E")
 #: Something needing attention that does not block.
-STATUS_WARN = SemanticColor("#8a5a10", "#fbf1de", "#f0b429")
+STATUS_WARN = SemanticColor("#8F4512", "#FEF1E8", "#F8C9AB")
 #: A failure, a blocking issue, a destructive action.
-STATUS_NG = SemanticColor("#b42318", "#fbeae8", "#d9534f")
+STATUS_NG = SemanticColor("#A3221B", "#FDECEB", "#F3B1AD")
 #: Neutral progress and informational notices.
-STATUS_INFO = SemanticColor("#245b8f", "#eef6ff", "#c7ddf2")
+STATUS_INFO = SemanticColor("#00558C", "#E5EEF4", "#7CA2C9")
 #: Acknowledgement that carries no status -- "selection cleared", an
 #: inactive step. Derived from the tokens above rather than a colour of its
 #: own, so a caller with nothing to report still has something to pass.
@@ -146,17 +146,18 @@ RADIUS_INSET = "4px"
 # --------------------------------------------------------------------------
 # Type
 #
-# JhengHei leads, matching the inference GUI. The order is not cosmetic: with
-# Segoe UI first -- as this tool had it -- Latin text and digits render from a
-# different face than they do on the line, so the same batch number looks like
-# two different numbers in two windows.
+# The CIS stack, matching the inference GUI: Calibri for Latin text and
+# digits, Microsoft JhengHei for CJK. The order is not cosmetic: with another
+# face first, Latin text and digits render differently than they do on the
+# line, so the same batch number looks like two different numbers in two
+# windows.
 # --------------------------------------------------------------------------
-#: For the Qt APIs that take one family rather than a CSS list --
-#: ``QApplication.setFont`` and ``QFont``. The stack below is built from it
-#: rather than repeating it: a second literal is exactly how the application
-#: font and the stylesheet came to ask for different faces.
-FONT_FAMILY_PRIMARY = "Microsoft JhengHei"
-FONT_FAMILY = f'"{FONT_FAMILY_PRIMARY}", "Segoe UI", Arial'
+#: For ``QFont.setFamilies`` and ``QApplication.setFont``; the CSS stack below
+#: is built from it rather than repeating it, because a second literal is
+#: exactly how the application font and the stylesheet came to disagree.
+FONT_FAMILIES = ("Calibri", "Microsoft JhengHei")
+FONT_FAMILY_PRIMARY = FONT_FAMILIES[0]
+FONT_FAMILY = ", ".join(f'"{family}"' for family in FONT_FAMILIES)
 FONT_MONO = "Consolas"
 FONT_SIZE_HEADING = "12pt"
 #: One step above body, for a summary line that should carry weight.

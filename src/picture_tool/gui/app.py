@@ -99,9 +99,14 @@ def main() -> None:
     # contradict it: this used to ask for Segoe UI while the sheet asked for
     # JhengHei first, so Latin text and digits could render from a different
     # face than the same values do in the inference GUI on the line.
-    from picture_tool.gui.theme import FONT_FAMILY_PRIMARY
+    from picture_tool.gui.theme import FONT_FAMILIES
 
-    app.setFont(QtGui.QFont(FONT_FAMILY_PRIMARY, 9))
+    font = QtGui.QFont()
+    # A family list, not one name: Calibri has no CJK glyphs, and a single
+    # family would send Chinese text to the system's serif fallback.
+    font.setFamilies(list(FONT_FAMILIES))
+    font.setPointSize(9)
+    app.setFont(font)
 
     # Launch Main Window
     window = window_class()

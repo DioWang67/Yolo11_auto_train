@@ -30,6 +30,19 @@ def test_operator_epoch_status_maps_training_into_full_pipeline_progress(
     assert _operator_epoch_status(message) == expected
 
 
+
+class _StubFont:
+    """Stands in for QFont: these tests run without a real QApplication."""
+
+    def __init__(self, *_args) -> None:
+        pass
+
+    def setFamilies(self, _families) -> None:  # noqa: N802 - Qt API name
+        pass
+
+    def setPointSize(self, _size) -> None:  # noqa: N802 - Qt API name
+        pass
+
 def test_background_handoff_keeps_orchestrator_hidden(monkeypatch, tmp_path):
     handoff = tmp_path / "handoff.json"
     handoff.write_text("{}", encoding="utf-8")
@@ -61,7 +74,7 @@ def test_background_handoff_keeps_orchestrator_hidden(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gui_app, "QApplication", FakeApplication)
     monkeypatch.setattr(gui_app, "MainWindow", FakeWindow)
-    monkeypatch.setattr(gui_app.QtGui, "QFont", lambda *_args: "font")
+    monkeypatch.setattr(gui_app.QtGui, "QFont", _StubFont)
     monkeypatch.setattr(
         gui_app.QTimer,
         "singleShot",
@@ -112,7 +125,7 @@ def test_visible_handoff_still_shows_window_for_manual_resume(
 
     monkeypatch.setattr(gui_app, "QApplication", FakeApplication)
     monkeypatch.setattr(gui_app, "MainWindow", FakeWindow)
-    monkeypatch.setattr(gui_app.QtGui, "QFont", lambda *_args: "font")
+    monkeypatch.setattr(gui_app.QtGui, "QFont", _StubFont)
     monkeypatch.setattr(
         gui_app.QTimer,
         "singleShot",
