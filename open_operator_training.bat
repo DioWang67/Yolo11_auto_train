@@ -10,6 +10,8 @@ set "CHECK_MODE=0"
 set "BACKGROUND_ARG="
 if /I "%~1"=="--check" set "CHECK_MODE=1"
 if /I "%~2"=="--background" set "BACKGROUND_ARG=--background"
+rem --label is started windowless by the inference GUI: never pause on it.
+if /I "%~1"=="--label" set "BACKGROUND_ARG=--background"
 cd /d "%PROJECT_ROOT%" || (
     echo ERROR: Training project directory was not found: %PROJECT_ROOT%
     if "%CHECK_MODE%"=="0" pause
@@ -55,6 +57,8 @@ if "%CHECK_MODE%"=="1" (
     exit /b 0
 )
 
+if /I "%~1"=="--label" goto :label
+
 if /I "%~1"=="--import" (
     if "%~2"=="" (
         echo ERROR: Missing portable training ZIP path.
@@ -78,3 +82,15 @@ if errorlevel 1 (
     exit /b 1
 )
 exit /b 0
+
+:label
+rem Open LabelImg for the inference GUI's new-model page. The request is a
+rem JSON file (images, labels, classes); see picture_tool.annotate. Outside
+rem any ( ) block on purpose: there %ERRORLEVEL% is read after the module
+rem runs, so the caller sees its real exit code.
+if "%~2"=="" (
+    echo ERROR: Missing annotation request path.
+    exit /b 1
+)
+"%PYTHON_EXE%" -m picture_tool.annotate "%~2"
+exit /b %ERRORLEVEL%

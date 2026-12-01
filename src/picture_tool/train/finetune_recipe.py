@@ -65,6 +65,39 @@ def apply_colour_safe_augmentation(
     operations["perspective"] = {"scale": [0.0, 0.0]}
 
 
+def apply_fresh_training(
+    training_cfg: MutableMapping[str, Any],
+    *,
+    epochs: int,
+    batch: int,
+    imgsz: int,
+) -> None:
+    """Set the Ultralytics arguments for training a new model from a base, in place.
+
+    A new model starts from the generic pretrained base, so nothing is frozen
+    and the learning rate is Ultralytics' own: there is no station knowledge
+    to protect. Mosaic, scale and translation stay on because a small fresh
+    dataset needs them. What stays off is what would move a class: hue,
+    saturation and value (wire colour is the class) and left-right flips
+    (wire order is checked).
+    """
+    for key in ("freeze", "lr0", "lrf", "optimizer", "warmup_epochs"):
+        training_cfg.pop(key, None)
+    training_cfg.update(
+        {
+            "epochs": epochs,
+            "batch": batch,
+            "imgsz": imgsz,
+            "patience": min(max(epochs // 2, 10), 50),
+            "fliplr": 0.0,
+            "hsv_h": 0.0,
+            "hsv_s": 0.0,
+            "hsv_v": 0.0,
+            "cos_lr": True,
+        }
+    )
+
+
 def apply_finetune_training(
     training_cfg: MutableMapping[str, Any],
     *,
