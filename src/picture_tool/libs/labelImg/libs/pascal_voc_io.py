@@ -3,8 +3,17 @@
 import sys
 from xml.etree import ElementTree
 from xml.etree.ElementTree import Element, SubElement
-from lxml import etree
+from xml.dom import minidom
 import codecs
+
+try:
+    from lxml import etree
+except ImportError:
+    # The locked training environment does not ship lxml, and importing it
+    # here at module level stopped LabelImg from starting at all --- even for
+    # YOLO labelling, which never touches this module's XML. Pascal VOC falls
+    # back to the standard library below.
+    etree = None
 from libs.constants import DEFAULT_ENCODING
 from libs.ustr import ustr
 
@@ -28,6 +37,8 @@ class PascalVocWriter:
             Return a pretty-printed XML string for the Element.
         """
         rough_string = ElementTree.tostring(elem, 'utf8')
+        if etree is None:
+            return minidom.parseString(rough_string).toprettyxml(indent="\t", encoding=ENCODE_METHOD)
         root = etree.fromstring(rough_string)
         return etree.tostring(root, pretty_print=True, encoding=ENCODE_METHOD).replace("  ".encode(), "\t".encode())
         # minidom does not support UTF-8
@@ -150,8 +161,11 @@ class PascalVocReader:
 
     def parse_xml(self):
         assert self.file_path.endswith(XML_EXT), "Unsupported file format"
-        parser = etree.XMLParser(encoding=ENCODE_METHOD)
-        xml_tree = ElementTree.parse(self.file_path, parser=parser).getroot()
+        if etree is None:
+            xml_tree = ElementTree.parse(self.file_path).getroot()
+        else:
+            parser = etree.XMLParser(encoding=ENCODE_METHOD)
+            xml_tree = ElementTree.parse(self.file_path, parser=parser).getroot()
         filename = xml_tree.find('filename').text
         try:
             verified = xml_tree.attrib['verified']

@@ -85,6 +85,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     經 mlflow 帶入），否則在 Windows 產生的 lockfile 會在 Linux CI 安裝失敗。
 
 ### Fixed
+- 鎖定的訓練環境自 2026-10-19 升級 ML 套件後（mlflow 3.17），每個 YOLO 訓練工作
+  （含補訓）一進入 `yolo_train` 就靜默結束：mlflow 3.x 預設拒絕本專案使用的
+  `./mlruns` 檔案式追蹤，丟出 `TrackingInfrastructureError`；這個例外不在工作執行緒
+  攔截的範圍內，執行緒直接結束，背景程序以代碼 0 退出，工作狀態卻停在「訓練中」。
+  現在追蹤器會明確設定 `MLFLOW_ALLOW_FILE_STORE=true` 繼續使用原本的 `./mlruns`，
+  工作執行緒最外層也會攔下任何未預期的例外並把工作標為失敗、寫出原因
+  （`tracking/experiment_tracker.py`、`gui/task_thread.py`）。
+- 內建的 LabelImg 在鎖定的訓練環境中無法啟動：Pascal VOC 模組在載入時就要求 `lxml`，
+  而環境裡沒有這個套件，連只存 YOLO 格式的標註也開不起來（補訓的補框也受影響）。
+  現在沒有 `lxml` 時改用標準函式庫處理 VOC 檔。
 - The color gate is measured over the whole detection box now, restricted to
   its largest connected match, mirroring the inference runtime's
   `stats-robust-v6` contract. Every strategy's `match_ratio` used to receive a
