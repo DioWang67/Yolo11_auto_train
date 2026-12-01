@@ -8,6 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- 新增 `new_model` 工作類型（schema-6 handoff 的 `job_kind`），由推論站工程控制台的
+  「新模型」頁送出：用工程人員自己挑選、標註的圖片，從 `models/yolo11n.pt` 訓練一個
+  全新模型。訓練參數改用從頭訓練的設定（`apply_fresh_training`：不凍結層、使用預設
+  學習率；色相、飽和度、明度與左右翻轉仍關閉），類別以這筆工作送來的清單為準，也不再
+  強制所有圖片進訓練集。站上從沒跑過的產品不需要站點設定、驗收資料或現役模型；現有
+  產品的新模型仍要贏過目前部署的模型並通過驗收資料；站點已啟用位置檢測時，在訓練前
+  就拒絕。站上沒有設定的新產品，第一次部署的偵測設定只做數量檢查：預期項目由標註推算，
+  不再沿用 Cable1 的預期項目、線序與顏色檢查。新模型工作中斷後重試，會從訓練專案的
+  `runs/` 找回進度。`open_operator_training.bat --label <request.json>` 可讓其他程式開啟
+  LabelImg（`python -m picture_tool.annotate`）。
 - 補訓工作標成「部署完成」時，`status.json` 會記下這次部署的 `deployed_version`
   與 `deployed_weight_sha256`。只有部署清單的 `training_job_id` 就是這筆工作時才
   記錄，避免把之後的部署或工程匯入的權重算到這筆頭上
@@ -95,6 +105,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - 內建的 LabelImg 在鎖定的訓練環境中無法啟動：Pascal VOC 模組在載入時就要求 `lxml`，
   而環境裡沒有這個套件，連只存 YOLO 格式的標註也開不起來（補訓的補框也受影響）。
   現在沒有 `lxml` 時改用標準函式庫處理 VOC 檔。
+- `picture_tool.annotate` 在 LabelImg 異常結束時，會把 LabelImg 啟動記錄的最後幾行
+  （最後一行是例外）印到標準錯誤，呼叫端看到的是真正原因，而不是環境檢查的最後一行。
 - The color gate is measured over the whole detection box now, restricted to
   its largest connected match, mirroring the inference runtime's
   `stats-robust-v6` contract. Every strategy's `match_ratio` used to receive a

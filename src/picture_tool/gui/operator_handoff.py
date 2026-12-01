@@ -21,6 +21,7 @@ from picture_tool.pending_annotations import validate_yolo_label_text
 from picture_tool.train.finetune_recipe import (
     apply_colour_safe_augmentation,
     apply_finetune_training,
+    apply_fresh_training,
 )
 from picture_tool.workspace_paths import (
     WorkspaceConfigurationError,
@@ -65,6 +66,16 @@ POSITION_TRAINING_MODES = frozenset(
         POSITION_MODE_CALIBRATE_VALIDATE,
     }
 )
+#: A retrain continues the deployed model on reviewed production images. A new
+#: model starts from the generic pretrained base on images an engineer picked
+#: and labelled in the inference GUI --- for a product the station has never
+#: had, or to start an existing one over.
+JOB_KIND_RETRAIN = "retrain"
+JOB_KIND_NEW_MODEL = "new_model"
+JOB_KINDS = frozenset({JOB_KIND_RETRAIN, JOB_KIND_NEW_MODEL})
+#: Where a new model starts, relative to the training project like
+#: ``default_pipeline.yaml``'s ``yolo_training.model``.
+NEW_MODEL_BASE_WEIGHTS = "./models/yolo11n.pt"
 POSITION_ACTIVATION_PRESERVE = "preserve"
 POSITION_ACTIVATION_ENABLE_AFTER_GATE = "enable_after_gate"
 POSITION_ACTIVATION_MODES = frozenset(
@@ -143,6 +154,11 @@ class OperatorHandoff:
     status_path: Path | None = None
     training_options: OperatorTrainingOptions = OperatorTrainingOptions()
     schema_version: int = 1
+    job_kind: str = JOB_KIND_RETRAIN
+
+    @property
+    def is_new_model(self) -> bool:
+        return self.job_kind == JOB_KIND_NEW_MODEL
 
     @property
     def selected_target(self) -> OperatorTarget:
@@ -442,6 +458,13 @@ def load_operator_handoff(
             raise OperatorHandoffError(
                 "Schema-v6 handoff is missing inference_project_root."
             )
+    job_kind = str(payload.get("job_kind") or JOB_KIND_RETRAIN).strip()
+    if job_kind not in JOB_KINDS:
+        raise OperatorHandoffError(
+            "Handoff job_kind must be one of: " + ", ".join(sorted(JOB_KINDS))
+        )
+    if job_kind == JOB_KIND_NEW_MODEL and schema_version < 6:
+        raise OperatorHandoffError("A new-model job needs a schema-v6 handoff.")
     workspace_paths = (
         _require_schema6_workspace(root) if schema_version >= 6 else None
     )
@@ -677,8 +700,21 @@ def load_operator_handoff(
         status_path=status_path,
         training_options=training_options,
         schema_version=schema_version,
+        job_kind=job_kind,
     )
-    handoff.selected_target
+    selected = handoff.selected_target
+    if handoff.is_new_model:
+        # Labelled in the inference GUI before submission: there is nothing
+        # for this side's annotation step to wait for, and no model whose
+        # class order could be borrowed.
+        if selected.pending_count:
+            raise OperatorHandoffError(
+                "A new-model job must be fully labelled before it is submitted."
+            )
+        if not selected.class_names:
+            raise OperatorHandoffError(
+                "A new-model job needs its ordered class names."
+            )
     return handoff
 
 
@@ -862,7 +898,7 @@ def _find_incomplete_job_checkpoint(
     target = handoff.selected_target
     expected_data_yaml = (target.dataset_root / "split" / "data.yaml").resolve()
     runs_root = (
-        handoff.data_root.parent / "runs" / target.product / target.area
+        _training_runs_root(handoff) / target.product / target.area
     ).resolve()
     if not runs_root.is_dir():
         return None
@@ -958,7 +994,7 @@ def _find_completed_job_checkpoint(
     target = handoff.selected_target
     expected_data_yaml = (target.dataset_root / "split" / "data.yaml").resolve()
     runs_root = (
-        handoff.data_root.parent / "runs" / target.product / target.area
+        _training_runs_root(handoff) / target.product / target.area
     ).resolve()
     if not runs_root.is_dir():
         return None
@@ -1028,10 +1064,14 @@ def apply_handoff_to_config(
     target = handoff.selected_target
     position_goldens = _summarize_position_golden_samples(target)
     station_position_enabled = _station_position_enabled(handoff)
-    position_validation_required = _resolve_position_validation_requirement(
-        handoff,
-        station_position_enabled=station_position_enabled,
-        goldens=position_goldens,
+    position_validation_required = (
+        _resolve_new_model_position_requirement(station_position_enabled)
+        if handoff.is_new_model
+        else _resolve_position_validation_requirement(
+            handoff,
+            station_position_enabled=station_position_enabled,
+            goldens=position_goldens,
+        )
     )
     updated["operator_handoff"] = {
         "enabled": True,
@@ -1074,13 +1114,21 @@ def apply_handoff_to_config(
         if position_validation_required
         else set()
     )
-    split_cfg["force_train_sample_ids"] = sorted(
-        set(target.sample_ids) - forced_test_sample_ids
+    # A new model's images are all of its evidence: forcing them into train
+    # would leave nothing to validate or test it on.
+    split_cfg["force_train_sample_ids"] = (
+        []
+        if handoff.is_new_model
+        else sorted(set(target.sample_ids) - forced_test_sample_ids)
     )
     split_cfg["force_test_sample_ids"] = sorted(forced_test_sample_ids)
     training_cfg = updated.setdefault("yolo_training", {})
     configured_names = training_cfg.get("class_names") or []
-    if target.class_names:
+    if handoff.is_new_model:
+        # The engineer named these classes for this model; a product
+        # pipeline's list belongs to the model it replaces, not this one.
+        training_cfg["class_names"] = list(target.class_names)
+    elif target.class_names:
         if configured_names and list(configured_names) != list(target.class_names):
             raise OperatorHandoffError(
                 "Training class order does not match the inference model: "
@@ -1114,31 +1162,43 @@ def apply_handoff_to_config(
         position_goldens.ng_sample_ids
     )
     updated["operator_feedback"] = feedback_summary
-    eligibility_issues: list[str] = []
-    if (
-        feedback_summary["submitted_count"] > 0
-        and feedback_summary["actionable_count"] == 0
-        and feedback_summary["unknown_count"] == 0
-    ):
-        eligibility_issues.append("operator_feedback_not_actionable")
-    try:
-        deployed_training_weight = find_deployed_training_weight(handoff)
-    except OperatorHandoffError as exc:
-        deployed_training_weight = None
-        eligibility_issues.append(str(exc))
-    if eligibility_issues:
-        raise OperatorHandoffError(
-            "operator_training_preflight_failed: " + " | ".join(eligibility_issues)
-        )
-    if deployed_training_weight is not None:
-        training_cfg["model"] = str(deployed_training_weight)
     configured_epochs = handoff.training_options.epochs
-    apply_finetune_training(
-        training_cfg,
-        epochs=configured_epochs,
-        batch=handoff.training_options.batch,
-        imgsz=handoff.training_options.imgsz,
-    )
+    deployed_training_weight: Path | None = None
+    if handoff.is_new_model:
+        # Not a continuation: no review feedback to be actionable, and the
+        # deployed weights are exactly what this job does not start from.
+        training_cfg["model"] = NEW_MODEL_BASE_WEIGHTS
+        apply_fresh_training(
+            training_cfg,
+            epochs=configured_epochs,
+            batch=handoff.training_options.batch,
+            imgsz=handoff.training_options.imgsz,
+        )
+    else:
+        eligibility_issues: list[str] = []
+        if (
+            feedback_summary["submitted_count"] > 0
+            and feedback_summary["actionable_count"] == 0
+            and feedback_summary["unknown_count"] == 0
+        ):
+            eligibility_issues.append("operator_feedback_not_actionable")
+        try:
+            deployed_training_weight = find_deployed_training_weight(handoff)
+        except OperatorHandoffError as exc:
+            deployed_training_weight = None
+            eligibility_issues.append(str(exc))
+        if eligibility_issues:
+            raise OperatorHandoffError(
+                "operator_training_preflight_failed: " + " | ".join(eligibility_issues)
+            )
+        if deployed_training_weight is not None:
+            training_cfg["model"] = str(deployed_training_weight)
+        apply_finetune_training(
+            training_cfg,
+            epochs=configured_epochs,
+            batch=handoff.training_options.batch,
+            imgsz=handoff.training_options.imgsz,
+        )
     completed_checkpoint = _find_completed_job_checkpoint(
         handoff,
         configured_epochs=configured_epochs,
@@ -1268,10 +1328,10 @@ def apply_handoff_to_config(
                 == POSITION_ACTIVATION_ENABLE_AFTER_GATE
                 else "preserve"
             ),
-            "position_contract_policy": (
-                "validate_candidate"
-                if position_validation_required
-                else "preserve_disabled_station"
+            "position_contract_policy": _position_contract_policy(
+                handoff,
+                position_validation_required=position_validation_required,
+                station_position_enabled=station_position_enabled,
             ),
             "runtime_pair_verification": {
                 "enabled": True,
@@ -1294,7 +1354,10 @@ def apply_handoff_to_config(
     )
     acceptance_gate = _resolve_model_acceptance_gate(
         acceptance_root,
-        required=handoff.schema_version >= 6,
+        # A product the station has never inspected has no acceptance set
+        # yet; when one exists, a new model is held to it like any other.
+        required=handoff.schema_version >= 6
+        and not (handoff.is_new_model and not acceptance_root.is_dir()),
     )
     deploy_cfg["acceptance_gate"] = acceptance_gate
     # Operator retraining always publishes the portable CPU runtime.  These
@@ -1304,6 +1367,8 @@ def apply_handoff_to_config(
     export_onnx_cfg.update({"enabled": True, "weights_name": "best.pt"})
     export_detection_cfg = training_cfg.setdefault("export_detection_config", {})
     export_detection_cfg.update({"enabled": True, "weights_name": "best.onnx"})
+    if handoff.is_new_model and station_position_enabled is None and not _station_config_exists(handoff):
+        _configure_new_product_runtime(export_detection_cfg, target)
     readiness_cfg = updated.setdefault("dataset_readiness", {})
     configured_split_minimums = readiness_cfg.get("min_images_per_split", {})
     if not isinstance(configured_split_minimums, dict):
@@ -1358,17 +1423,23 @@ def apply_handoff_to_config(
     baseline_weights = find_deployed_runtime_weight(handoff)
     if baseline_weights is None:
         baseline_weights = deployed_training_weight
-    if baseline_weights is None:
+    # A new model for a product the station already runs must still beat the
+    # model it would replace, on its own test images; a product with nothing
+    # deployed has no champion, so only the absolute floors apply.
+    compare_with_baseline = baseline_weights is not None or not handoff.is_new_model
+    if baseline_weights is None and not handoff.is_new_model:
         raise OperatorHandoffError(
             "The currently deployed model is unavailable for challenger comparison."
         )
+    if not compare_with_baseline:
+        gate_cfg.pop("baseline_weights", None)
+        gate_cfg.pop("baseline_manifest", None)
     gate_cfg.update(
         {
             "enabled": True,
             "require_metrics": True,
-            "require_baseline": True,
-            "compare_on_same_dataset": True,
-            "baseline_weights": str(baseline_weights),
+            "require_baseline": compare_with_baseline,
+            "compare_on_same_dataset": compare_with_baseline,
             "min_precision": min(
                 1.0,
                 max(
@@ -1400,16 +1471,122 @@ def apply_handoff_to_config(
                     OPERATOR_MAX_METRIC_REGRESSION,
                 ),
             ),
-            "baseline_manifest": str(
-                handoff.inference_models_dir
-                / target.product
-                / target.area
-                / "yolo"
-                / "deployment_manifest.yaml"
-            ),
         }
     )
+    if compare_with_baseline:
+        gate_cfg["baseline_weights"] = str(baseline_weights)
+        gate_cfg["baseline_manifest"] = str(
+            handoff.inference_models_dir
+            / target.product
+            / target.area
+            / "yolo"
+            / "deployment_manifest.yaml"
+        )
     return updated
+
+
+def _training_runs_root(handoff: OperatorHandoff) -> Path:
+    """Where this job's training runs live: ``<training project>/runs``.
+
+    A retrain's data root is the training data folder itself, so its parent is
+    the project the trainer runs in. A new-model job's data root is its own
+    folder two levels inside it (``new_models/<job_id>``); deriving from that
+    put the lookup in ``data/new_models/runs``, where no run ever is, and every
+    retry of an interrupted new model trained again from scratch.
+    """
+    training_data = handoff.data_root.parent.parent if handoff.is_new_model else handoff.data_root
+    return training_data.parent / "runs"
+
+
+def _station_config_exists(handoff: OperatorHandoff) -> bool:
+    target = handoff.selected_target
+    return (
+        handoff.inference_models_dir / target.product / target.area / "yolo" / "config.yaml"
+    ).is_file()
+
+
+def _configure_new_product_runtime(export_cfg: dict[str, Any], target: OperatorTarget) -> None:
+    """The first runtime config of a product the station has never run.
+
+    The pipeline presets describe Cable1: its expected wires, their order and
+    a colour check against station-measured statistics. A new product would
+    inherit all three, fail every part on someone else's sequence, and be
+    refused at deploy because training colour statistics cannot stand in for
+    a station baseline. So it gets what its own labels can tell: the classes
+    and how many of each a typical image holds, checked by count only. Order
+    and colour are set up on the station afterwards (Engineering Manual §6).
+    """
+    items = _typical_items(target.dataset_root / "raw" / "labels", target.class_names)
+    export_cfg["current_product"] = target.product
+    export_cfg["area"] = target.area
+    export_cfg["expected_items"] = {target.product: {target.area: items or list(target.class_names)}}
+    export_cfg["pipeline"] = ["count_check", "save_results"]
+    export_cfg["steps"] = {"count_check": {"strict": True}}
+    export_cfg["enable_color_check"] = False
+    export_cfg.pop("color_checker_type", None)
+    export_cfg.pop("color_model_path", None)
+
+
+def _typical_items(label_dir: Path, class_names: tuple[str, ...]) -> list[str]:
+    """Each class repeated as often as it most commonly appears in one image."""
+    from collections import Counter
+
+    per_class: dict[int, Counter[int]] = {index: Counter() for index in range(len(class_names))}
+    for label in sorted(label_dir.glob("*.txt")) if label_dir.is_dir() else []:
+        if label.name == "classes.txt":
+            continue
+        try:
+            ids = [int(line.split()[0]) for line in label.read_text(encoding="utf-8").splitlines() if line.strip()]
+        except (OSError, UnicodeDecodeError, ValueError, IndexError):
+            continue
+        if not ids:
+            continue  # a verified-empty image says nothing about a typical one
+        counts = Counter(ids)
+        for index in per_class:
+            per_class[index][counts.get(index, 0)] += 1
+    items: list[str] = []
+    for index, name in enumerate(class_names):
+        if per_class[index]:
+            count, _seen = per_class[index].most_common(1)[0]
+            items.extend([name] * count)
+    return items
+
+
+def _resolve_new_model_position_requirement(station_position_enabled: bool | None) -> bool:
+    """A new model never calibrates position; refuse a station that relies on it.
+
+    Position golden samples come only from the retraining review flow, so a
+    station with position detection switched on cannot validate a new model's
+    boxes against its rules --- and deploying past that gate is what it exists
+    to prevent. Refused before training, not after an hour of it.
+    """
+    if station_position_enabled is True:
+        raise OperatorHandoffError(
+            "new_model_preflight_failed: position detection is enabled for this "
+            "station. A new model cannot be validated against it; use retraining, "
+            "or disable position detection first."
+        )
+    return False
+
+
+def _position_contract_policy(
+    handoff: OperatorHandoff,
+    *,
+    position_validation_required: bool,
+    station_position_enabled: bool | None,
+) -> str:
+    """How deploy treats the station's position contract for this job.
+
+    A retrain without validation keeps the station's disabled contract. A new
+    model for a station with no contract at all --- a product deployed for the
+    first time, or one that never had position rules --- has nothing to
+    preserve, and the candidate carries no contract to validate either.
+    """
+    if position_validation_required:
+        return "validate_candidate"
+    if handoff.is_new_model and station_position_enabled is None:
+        return "validate_candidate"
+    return "preserve_disabled_station"
 
 
 def _resolve_model_acceptance_gate(
