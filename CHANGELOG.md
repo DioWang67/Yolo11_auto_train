@@ -15,6 +15,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - `CLAUDE.md`：本專案的範圍（主路徑與凍結項目）、要求「真的跑一次」的完成定義
   （沙盒裡用實際環境訓練，確認 `status.json` 進入終態），以及棘輪檢查不到的例外處理與測試守則。
 
+### Fixed
+- anomalib 訓練改用站上實際送給模型的影像：檢測站會先把相機畫面縮成 640×640、
+  上下補黑邊、存成 JPEG 才交給 anomalib，訓練端以前直接用資料夾裡的原檔。
+  兩邊不一致時，模型對站上每一張畫面都打 1.0 分（Cable1/A 實測 AUROC 0.49；
+  PCBA1/B 模型對相機原圖全判 NG）。現在訓練前會照同樣步驟轉換（原始資料夾不動），
+  並把轉換方式寫進訓練 metadata 與相容性戳記（`input_transform`）。
+- anomalib 資料夾偵測不再默默拿 YOLO 的 `split/train/images`（那是 YOLO 處理過的圖），
+  也不再把整個產品資料夾遞迴當成良品；找不到 `anomalib/train/good` 就明確報錯。
+- 訓練報告標為不可部署（沒有異常樣本，或不是用站上格式訓練）的模型，`deploy` 與
+  `package` 都會拒絕（規格書 LIF-09）；沙盒實驗需明確加 `--allow-unvalidated`。
+  anomalib 部署也改用和 YOLO 部署相同的 `.deploy.lock`。
+
 ### Changed
 - 訓練工具的配色與字型跟著推論端改用公司 CIS：主要按鈕由綠色改為 SINBON Blue
   （綠色只代表 OK），OK / 警告 / NG / 資訊的文字、底色與邊框改用推論端

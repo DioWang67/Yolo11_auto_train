@@ -43,8 +43,10 @@ SCRIPT = textwrap.dedent(
         model="padim", image_size=64, batch_size=4, max_epochs=1,
         accelerator="cpu", devices=1, pre_trained=False, tmp_dir=root / "tmp",
     )
+    # A stamp round trip, not a deployment: the run has no abnormal images.
     packaged = anomalib_trainer.package_anomalib_run(
-        trained.run_dir, output_dir=root / "packages", product="P", area="A"
+        trained.run_dir, output_dir=root / "packages", product="P", area="A",
+        allow_unvalidated=True,
     )
     stamp = json.loads(packaged.manifest_path.read_text(encoding="utf-8"))["compatibility"]
     model = anomalib_compat.load_model(stamp["class_path"], packaged.checkpoint_path)
@@ -68,6 +70,10 @@ def test_padim_trains_packages_and_reloads_with_its_stamp(tmp_path):
         [sys.executable, "-c", SCRIPT, str(tmp_path)],
         capture_output=True,
         text=True,
+        # The child's logs carry UTF-8; the locale codec (cp950 on a zh-TW
+        # station) failed to decode them and left stderr as None.
+        encoding="utf-8",
+        errors="replace",
         timeout=900,
         cwd=tmp_path,
         env=env,
@@ -81,6 +87,8 @@ def test_padim_trains_packages_and_reloads_with_its_stamp(tmp_path):
     assert stamp["image_size"] == 64
     assert stamp["runtime"]["anomalib"].startswith("2.")
     assert len(stamp["checkpoint_sha256"]) == 64
+    # Trained on the picture the station feeds anomalib, and the stamp says so.
+    assert stamp["input_transform"]["kind"] == "letterbox_jpeg"
     probe = stamp["probe"]
     assert probe["size"] != stamp["image_size"]  # the resize must actually run
     assert abs(result["rescored"] - probe["raw_pred_score"]) <= probe["abs_tolerance"]

@@ -123,20 +123,8 @@ def test_skip_anomalib_train_detects_existing_checkpoint(tmp_path):
     assert "existing Anomalib checkpoint" in reason
 
 
-def test_infer_anomalib_folder_layout_prefers_split_train_images(tmp_path):
-    train_dir = tmp_path / "PCBA1" / "B" / "split" / "train" / "images"
-    train_dir.mkdir(parents=True)
-    _write_png(train_dir / "sample.png")
-
-    layout = anomalib_trainer.infer_anomalib_folder_layout(tmp_path / "PCBA1" / "B")
-
-    assert layout["root"] == tmp_path / "PCBA1" / "B" / "split"
-    assert layout["normal_dir"] == Path("train/images")
-    assert layout["abnormal_dir"] is None
-
-
 def test_train_anomalib_folder_writes_baseline_report(tmp_path, monkeypatch):
-    train_dir = tmp_path / "PCBA1" / "B" / "split" / "train" / "images"
+    train_dir = tmp_path / "PCBA1" / "B" / "anomalib" / "train" / "good"
     train_dir.mkdir(parents=True)
     _write_png(train_dir / "sample.png")
 
@@ -241,6 +229,7 @@ def test_deploy_anomalib_run_writes_inference_layout(tmp_path):
         product="PCBA1",
         area="B",
         threshold=0.42,
+        allow_unvalidated=True,
     )
 
     assert result.checkpoint_path.is_file()
@@ -280,6 +269,7 @@ def test_lightweight_deploy_cli_reports_result(tmp_path, capsys):
             "PCBA1",
             "--area",
             "B",
+            "--allow-unvalidated",
         ]
     )
 
@@ -312,6 +302,7 @@ def test_package_anomalib_run_creates_drop_in_zip(tmp_path):
         product="PCBA1",
         area="B",
         threshold=0.37,
+        allow_unvalidated=True,
     )
 
     assert result.zip_path.is_file()
@@ -356,6 +347,7 @@ def test_package_anomalib_run_force_replaces_existing_package(tmp_path):
         product="PCBA1",
         area="B",
         force=True,
+        allow_unvalidated=True,
     )
 
     assert result.zip_path.is_file()
@@ -384,6 +376,7 @@ def test_lightweight_package_cli_reports_result(tmp_path, capsys):
             "PCBA1",
             "--area",
             "B",
+            "--allow-unvalidated",
         ]
     )
 
@@ -401,7 +394,7 @@ def test_efficientad_is_supported_model_option():
 
 
 def test_train_anomalib_folder_forces_efficientad_batch_size_one(tmp_path, monkeypatch):
-    train_dir = tmp_path / "PCBA1" / "B" / "split" / "train" / "images"
+    train_dir = tmp_path / "PCBA1" / "B" / "anomalib" / "train" / "good"
     train_dir.mkdir(parents=True)
     _write_png(train_dir / "sample.png")
     captured_config = {}
@@ -447,10 +440,12 @@ def test_deploy_and_package_carry_the_compatibility_stamp(tmp_path):
     )
 
     deployed = anomalib_trainer.deploy_anomalib_run(
-        run_dir, inference_root=tmp_path / "inference", product="PCBA1", area="B"
+        run_dir, inference_root=tmp_path / "inference", product="PCBA1", area="B",
+        allow_unvalidated=True,
     )
     packaged = anomalib_trainer.package_anomalib_run(
-        run_dir, output_dir=tmp_path / "packages", product="PCBA1", area="B"
+        run_dir, output_dir=tmp_path / "packages", product="PCBA1", area="B",
+        allow_unvalidated=True,
     )
 
     # The stamp is computed on the copied checkpoint, at the trained image size.
@@ -458,12 +453,14 @@ def test_deploy_and_package_carry_the_compatibility_stamp(tmp_path):
         ("model.ckpt", "anomalib.models.EfficientAd", 192),
         ("model.ckpt", "anomalib.models.EfficientAd", 192),
     ]
+    # The report predates station_input, so the stamp says so rather than guessing.
+    expected = {**FAKE_STAMP, "input_transform": None}
     for config_path in (deployed.config_path, packaged.config_path):
         cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert cfg["anomalib_config"]["compatibility"] == FAKE_STAMP
+        assert cfg["anomalib_config"]["compatibility"] == expected
     manifest = json.loads(packaged.manifest_path.read_text(encoding="utf-8"))
     assert manifest["artifact_schema"] == 2
-    assert manifest["compatibility"] == FAKE_STAMP
+    assert manifest["compatibility"] == expected
 
 
 def test_a_checkpoint_that_cannot_be_stamped_is_not_deployed(tmp_path, monkeypatch):
@@ -482,7 +479,8 @@ def test_a_checkpoint_that_cannot_be_stamped_is_not_deployed(tmp_path, monkeypat
 
     with pytest.raises(RuntimeError, match="Only checkpoints trained with Anomalib 2.x"):
         anomalib_trainer.deploy_anomalib_run(
-            run_dir, inference_root=tmp_path / "inference", product="PCBA1", area="B"
+            run_dir, inference_root=tmp_path / "inference", product="PCBA1", area="B",
+            allow_unvalidated=True,
         )
     config_path = tmp_path / "inference" / "models" / "PCBA1" / "B" / "anomalib" / "config.yaml"
     assert not config_path.exists()
