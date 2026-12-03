@@ -31,7 +31,7 @@ types-PyYAML>=6.0.0  # Type stubs for PyYAML
 
 # Code Analysis
 radon>=6.0.0
-pylint>=3.0.0
+pylint>=4.0.9
 
 # Documentation
 sphinx>=7.0.0
