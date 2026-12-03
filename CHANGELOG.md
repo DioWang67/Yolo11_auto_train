@@ -24,7 +24,8 @@ autotrain 與 anomalib 部署在本版都沒有在產線工位上啟用。
   超過 `scripts/lint_baseline.json`（2026-12-02 為 171 筆）就失敗。`# noqa` 不算修好。
   清掉舊違規後執行 `python scripts/lint_ratchet.py --update` 鎖住較低的數字。
 - `CLAUDE.md`：本專案的範圍（主路徑與凍結項目）、要求「真的跑一次」的完成定義
-  （沙盒裡用實際環境訓練，確認 `status.json` 進入終態），以及棘輪檢查不到的例外處理與測試守則。
+  （沙盒裡用實際環境訓練，確認 `status.json` 進入終態）、隨變更一起記錄的版本文件（`[Unreleased]`
+  條目；改到訓練、部署或交接行為的 PR 合併後當天升版），以及棘輪檢查不到的例外處理與測試守則。
 - 新增 `new_model` 工作類型（schema-6 handoff 的 `job_kind`），由推論站工程控制台的
   「新模型」頁送出：用工程人員自己挑選、標註的圖片，從 `models/yolo11n.pt` 訓練一個
   全新模型。訓練參數改用從頭訓練的設定（`apply_fresh_training`：不凍結層、使用預設

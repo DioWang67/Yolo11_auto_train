@@ -37,6 +37,8 @@
      `docs/yolo_inference_RevisionNote.xlsx` 與 `_ZH_TW.xlsx` 各加一列，版本欄寫 `Unreleased`，Commit 證據寫
      `訓練：<sha>`，兩版逐列對應。
    - 驗證證據當下填：commit、CI run ID、測試數、環境、沙盒實際執行的結果。沒有的寫 `NOT RECORDED`，不要猜。
+   - **升版**：會改到訓練、部署或交接行為的 PR 合併進 main 後，當天切版：改 `pyproject.toml`，把 CHANGELOG 的
+     `[Unreleased]` 改成版本號（0.x 階段：修正 → PATCH，新能力或不相容 → MINOR）。只改文件、測試或 CI 的變更不升版。
 
 由來：2026-10-19 升級 ML 套件後，mlflow 3.17 讓每個 YOLO 訓練工作在第一步靜默結束，狀態永遠停在「訓練中」。
 假 runner 的測試一直全綠，12-01 在沙盒裡真的訓練一次才發現。本專案的 CHANGELOG 從 2026-03-10 的 0.4.0 之後
