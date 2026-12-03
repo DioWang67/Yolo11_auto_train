@@ -6,6 +6,7 @@ import os
 import platform
 import shutil
 import zipfile
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any, Iterator
 
 import yaml  # type: ignore[import]
 
-from picture_tool.train import anomalib_compat, anomalib_station_input
+from picture_tool.train import anomalib_compat, anomalib_station_input, pretrained_weights
 from picture_tool.train.anomalib_station_input import STATION_INPUT_TRANSFORM
 
 IMAGE_EXTENSIONS = (".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
@@ -51,7 +52,9 @@ MODEL_OPTIONS: dict[str, AnomalibModelOption] = {
         best_for="Higher-quality anomaly localization when you can spend more memory/time.",
         trade_off="Heavier than PaDiM and more sensitive to feature/memory settings.",
         default_backbone="resnet18",
-        default_layers=("layer1",),
+        # Anomalib's own default, and what separated Cable1/A boards on a
+        # pretrained resnet18 in the 2026-12-02 sandbox (AUROC 0.984).
+        default_layers=("layer2", "layer3"),
         default_n_features=None,
     ),
     "efficientad": AnomalibModelOption(
@@ -369,6 +372,8 @@ def train_anomalib_folder(
     force: bool = False,
     tmp_dir: Path | None = None,
     logger: logging.Logger | None = None,
+    backbone: str | None = None,
+    layers: Sequence[str] | None = None,
 ) -> AnomalibFolderTrainingResult:
     """Train Anomalib directly from a product/area folder.
 
@@ -387,11 +392,14 @@ def train_anomalib_folder(
         max_epochs: Maximum training epochs.
         accelerator: Lightning accelerator.
         devices: Lightning devices argument.
-        pre_trained: Whether to use pretrained backbone weights.
+        pre_trained: Whether to use pretrained backbone weights. The
+            repository carries resnet18's, so this works offline.
         require_anomalous_validation: Fail when no abnormal folder is found.
         force: Retrain even if a checkpoint already exists.
         tmp_dir: Optional temp directory used to avoid full system temp drives.
         logger: Optional logger.
+        backbone: Backbone name; defaults to the model's (``MODEL_OPTIONS``).
+        layers: Backbone layers; defaults to the model's.
 
     Returns:
         Folder training result summary.
@@ -405,6 +413,7 @@ def train_anomalib_folder(
     output_project = project or Path("runs") / "anomalib" / product / area
     run_name = f"{product}_{area}"
     normalized_model = _normalize_model_name(model)
+    model_option = MODEL_OPTIONS[normalized_model]
     train_batch_size = batch_size
     eval_batch_size = batch_size
     if normalized_model == "efficientad" and batch_size != 1:
@@ -442,9 +451,9 @@ def train_anomalib_folder(
             if layout.get("abnormal_dir") is None
             else "from_dir",
             "pre_trained": pre_trained,
-            "backbone": "resnet18",
-            "layers": ["layer1"],
-            "n_features": 16,
+            "backbone": backbone or model_option.default_backbone,
+            "layers": list(layers or model_option.default_layers),
+            "n_features": model_option.default_n_features,
             "patch_anomalib_symlink": True,
             "require_anomalous_validation": require_anomalous_validation,
         }
@@ -1201,6 +1210,9 @@ def _optional_path_for_anomalib(root: Path, path: Path | None) -> Path | None:
 def _build_model(cfg: AnomalibTrainingConfig) -> Any:
     # Anomalib 2.x resizes inside the model's pre-processor, not the datamodule.
     image_size = (cfg.image_size, cfg.image_size)
+    if cfg.pre_trained and cfg.model in ("padim", "patchcore"):
+        # timm would fetch these from the network; stations are offline.
+        pretrained_weights.seed_hub_cache(cfg.backbone)
     if cfg.model == "padim":
         from anomalib.models import Padim  # type: ignore
 

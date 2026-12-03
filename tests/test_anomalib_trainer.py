@@ -484,3 +484,146 @@ def test_a_checkpoint_that_cannot_be_stamped_is_not_deployed(tmp_path, monkeypat
         )
     config_path = tmp_path / "inference" / "models" / "PCBA1" / "B" / "anomalib" / "config.yaml"
     assert not config_path.exists()
+
+
+# ---- PatchCore on a pretrained backbone, offline (vendored weights) ----
+
+
+def _capture_folder_config(tmp_path, monkeypatch, **kwargs):
+    train_dir = tmp_path / "Cable1" / "A" / "anomalib" / "train" / "good"
+    train_dir.mkdir(parents=True, exist_ok=True)
+    _write_png(train_dir / "sample.png")
+    captured = {}
+
+    def fake_train(config, logger=None):
+        captured.update(config["anomalib_training"])
+        run_dir = tmp_path / "runs" / "latest"
+        checkpoint_dir = run_dir / "weights" / "lightning"
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        (checkpoint_dir / "model.ckpt").write_text("checkpoint", encoding="utf-8")
+        anomalib_trainer._write_training_metadata(
+            run_dir, anomalib_trainer.parse_anomalib_training_config(config)
+        )
+        return run_dir
+
+    monkeypatch.setattr(anomalib_trainer, "train_anomalib", fake_train)
+    anomalib_trainer.train_anomalib_folder(
+        tmp_path / "Cable1" / "A",
+        product="Cable1",
+        area="A",
+        project=tmp_path / "runs",
+        force=True,
+        **kwargs,
+    )
+    return captured
+
+
+def test_patchcore_defaults_to_the_layers_that_separated_cable1_boards(tmp_path, monkeypatch):
+    captured = _capture_folder_config(tmp_path, monkeypatch, model="patchcore", pre_trained=True)
+    assert captured["layers"] == ["layer2", "layer3"]
+    assert captured["backbone"] == "resnet18"
+    assert captured["pre_trained"] is True
+
+
+def test_padim_keeps_its_defaults(tmp_path, monkeypatch):
+    captured = _capture_folder_config(tmp_path, monkeypatch, model="padim")
+    assert captured["layers"] == ["layer1"]
+    assert captured["n_features"] == 16
+
+
+def test_explicit_backbone_and_layers_win(tmp_path, monkeypatch):
+    captured = _capture_folder_config(
+        tmp_path, monkeypatch, model="patchcore", backbone="resnet18", layers=("layer3",)
+    )
+    assert captured["layers"] == ["layer3"]
+
+
+def _fake_anomalib_models(monkeypatch, **classes):
+    """Stand-ins for anomalib.models; importing the real one warns, and warnings fail here."""
+    import sys
+    import types
+
+    package = types.ModuleType("anomalib")
+    models = types.ModuleType("anomalib.models")
+    for name, cls in classes.items():
+        setattr(models, name, cls)
+    package.models = models
+    monkeypatch.setitem(sys.modules, "anomalib", package)
+    monkeypatch.setitem(sys.modules, "anomalib.models", models)
+
+
+def test_a_pretrained_backbone_is_seeded_from_the_repository_before_building(monkeypatch):
+    seeded, built = [], {}
+
+    class FakePatchcore:
+        def __init__(self, **kwargs):
+            built.update(kwargs)
+
+        @staticmethod
+        def configure_pre_processor(image_size):
+            return ("pre", image_size)
+
+    _fake_anomalib_models(monkeypatch, Patchcore=FakePatchcore)
+    monkeypatch.setattr(
+        anomalib_trainer.pretrained_weights, "seed_hub_cache", lambda backbone: seeded.append(backbone)
+    )
+    cfg = anomalib_trainer.parse_anomalib_training_config(
+        {
+            "anomalib_training": {
+                "root": ".",
+                "normal_dir": ".",
+                "model": "patchcore",
+                "pre_trained": True,
+                "backbone": "resnet18",
+                "layers": ["layer2", "layer3"],
+            }
+        }
+    )
+    anomalib_trainer._build_model(cfg)
+
+    assert seeded == ["resnet18"]
+    assert built["pre_trained"] is True and built["layers"] == ("layer2", "layer3")
+
+
+def test_a_random_backbone_needs_no_weights(monkeypatch):
+    seeded = []
+
+    class FakePadim:
+        def __init__(self, **kwargs):
+            pass
+
+        @staticmethod
+        def configure_pre_processor(image_size):
+            return None
+
+    _fake_anomalib_models(monkeypatch, Padim=FakePadim)
+    monkeypatch.setattr(
+        anomalib_trainer.pretrained_weights, "seed_hub_cache", lambda backbone: seeded.append(backbone)
+    )
+    cfg = anomalib_trainer.parse_anomalib_training_config(
+        {"anomalib_training": {"root": ".", "normal_dir": ".", "model": "padim", "pre_trained": False}}
+    )
+    anomalib_trainer._build_model(cfg)
+
+    assert seeded == []
+
+
+def test_cli_passes_backbone_and_layers(monkeypatch, tmp_path):
+    from picture_tool import anomalib_cli
+
+    seen = {}
+
+    def fake_train_folder(**kwargs):
+        seen.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(anomalib_cli, "train_anomalib_folder", fake_train_folder)
+    with pytest.raises(SystemExit):
+        anomalib_cli.main(
+            [
+                "train-folder", "--input", str(tmp_path), "--product", "Cable1", "--area", "A",
+                "--model", "patchcore", "--pre-trained", "--layers", "layer2,layer3",
+            ]
+        )
+    assert seen["layers"] == ("layer2", "layer3")
+    assert seen["backbone"] is None and seen["pre_trained"] is True

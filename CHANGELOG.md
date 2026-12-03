@@ -7,6 +7,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- 預訓練的 resnet18 權重隨 repo 附上（`pre_trained/huggingface/hub`，Git LFS；
+  `timm/resnet18.a1_in1k`，revision `491b427b`，SHA-256 `80c49dee…`，Apache-2.0，見該資料夾的
+  README 與授權全文）。PatchCore／PaDiM 用 `--pre-trained` 訓練前，`train/pretrained_weights.py`
+  會把它複製進 Hugging Face hub 快取，所以離線工位也能訓練；檔案缺少、只是 LFS 指標或
+  SHA-256 不符時，明確報錯並說明要 `git lfs pull`，不會改用隨機 backbone。2026-12-03 在
+  `HF_HUB_OFFLINE=1`、快取全空的環境用正式 CLI 訓練 Cable1/A PatchCore 成功（約 5 分鐘），
+  部署後經推論站路徑重播：AUROC 0.987（NG 77、OK 53），門檻 0.46 抓到 62/77、OK 誤判 0/53。
+- `train-folder` 新增 `--backbone` 與 `--layers`（例：`--layers layer2,layer3`）；未指定時用
+  各模型的預設值，而不是一律 resnet18／layer1／16。
+
+### Changed
+- PatchCore 的預設 layer 改為 `layer2,layer3`（anomalib 本身的預設，也是 2026-12-02 沙盒中分得出
+  Cable1/A 好壞板的設定）。PaDiM 的預設不變。
+
 ---
 
 ## [0.5.0] — 2026-12-03

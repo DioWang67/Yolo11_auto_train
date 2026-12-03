@@ -56,7 +56,20 @@ def build_parser() -> argparse.ArgumentParser:
     train_folder.add_argument("--max-epochs", type=int, default=1)
     train_folder.add_argument("--accelerator", default="cpu")
     train_folder.add_argument("--devices", default="1")
-    train_folder.add_argument("--pre-trained", action="store_true")
+    train_folder.add_argument(
+        "--pre-trained",
+        action="store_true",
+        help="Use pretrained backbone weights (resnet18's ship with the repository).",
+    )
+    train_folder.add_argument(
+        "--backbone", default=None, help="Backbone name; defaults to the model's (see `models`)."
+    )
+    train_folder.add_argument(
+        "--layers",
+        default=None,
+        type=_parse_layers,
+        help="Comma-separated backbone layers, e.g. layer2,layer3; defaults to the model's.",
+    )
     train_folder.add_argument("--require-anomalous-validation", action="store_true")
     train_folder.add_argument("--force", action="store_true", help="Retrain even if a checkpoint exists.")
     train_folder.add_argument("--tmp-dir", type=Path, default=Path("runs/tmp"))
@@ -127,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
                 accelerator=args.accelerator,
                 devices=_parse_devices(args.devices),
                 pre_trained=args.pre_trained,
+                backbone=args.backbone,
+                layers=args.layers,
                 require_anomalous_validation=args.require_anomalous_validation,
                 force=args.force,
                 tmp_dir=args.tmp_dir,
@@ -203,6 +218,13 @@ def main(argv: list[str] | None = None) -> int:
 
     parser.error(f"Unknown command: {args.command}")
     return 2
+
+
+def _parse_layers(value: str) -> tuple[str, ...]:
+    layers = tuple(part.strip() for part in value.split(",") if part.strip())
+    if not layers:
+        raise argparse.ArgumentTypeError("--layers needs at least one layer name")
+    return layers
 
 
 def _parse_devices(value: str) -> str | int:

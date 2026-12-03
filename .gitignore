@@ -27,7 +27,10 @@ runs/
 reports/
 data/
 datasets/
-pre_trained/
+# Offline weights: only the vendored hub tree is tracked (Git LFS); the
+# EfficientAD folder stays local.
+pre_trained/*
+!pre_trained/huggingface/
 models/
 debug_visualizations/
 augmentation_fixed.log
