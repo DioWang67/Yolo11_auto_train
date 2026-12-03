@@ -7,6 +7,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] — 2026-12-03
+
+把 0.4.0（2026-03-10）之後累積的內容切成一版。本版打包的 anomalib 模型帶有相容性戳記
+（含 `input_transform`），這是 yolo11_inference 2.0.0 載入 anomalib 模型的前提：以前打包的
+anomalib 1.x 模型，2.0.0 的檢測站會拒絕載入，必須用本版重新訓練、打包。執行環境只剩
+Python 3.11（conda `yolo_train_py311`）。
+
+autotrain 與 anomalib 部署在本版都沒有在產線工位上啟用。
+
 ### Added
 - lint 棘輪：CI 依「檔案 × 規則」計算吞掉例外（`BLE001`、`S110`、`S112`、`E722`）、
   過大函式（`C901`、`PLR0912`、`PLR0915`）與寫死密鑰（`S105`–`S107`）的筆數，任何一項
@@ -35,6 +46,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `tests/data/color_conformance.json`（顏色模型直接內嵌，所以各自的測試不需要
   對方的 checkout 就能跑），各自把自己釘在案例上；workspace CI 比對兩份副本
   是否相同。已知的合理差異記錄在 `known_divergences` 並附理由，而不是被抹掉。
+- 自動補訓（autotrain）平行路徑：把已標註的圖片放進 inbox，或由唯讀收集器挑出沒人覆核的
+  失敗檢測，用現役模型的訓練配方訓練挑戰者模型，在鎖定的 golden set 上與現役模型比較，最後
+  產出附建議的報告；`run_autotrain.bat` 執行一輪，訓練中途崩潰可續跑。它從不部署，採用挑戰者
+  仍是推論端發版流程中的具名人工操作。冷啟動時可由視覺模型草擬標註，所有對外呼叫都要通過
+  預設拒絕的 `PICTURE_TOOL_VISION_CALLS` 閘門，且視覺模型的判定不能讓失敗變成通過。出貨的
+  `configs/autonomous_training.yaml` 為 `enabled: false`，此時所有入口在碰到檔案系統前就拒絕；
+  目前沒有工位啟用（`src/picture_tool/autotrain/`、`docs/AUTONOMOUS_TRAINING.md`）。
 - Operator review handoff for confirmed OK, overkill, missed detections,
   annotation repair and color-only calibration routes with stable SHA-256
   sample identities.
@@ -44,8 +62,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   PT, preserves station settings and publishes `config.yaml` last.
 - Dataset readiness and family-aware train/validation/test separation,
   including reviewed-sample routing and leakage checks.
-- Runtime profile diagnostics for the supported Python 3.10/3.11 dependency
-  sets used by Picture Tool.
+- Runtime profile diagnostics (`doctor.py`) for the supported dependency set.
+  Since the 2026-10 ML stack upgrade only the Python 3.11 profile remains
+  (see Changed).
 - `_find_latest_run_dir()` helper in `tasks/training.py` — finds the most recently modified run directory matching the Ultralytics version pattern (`^<name>\d*$`).
 - 6 new tests in `tests/test_pipeline_skip.py` covering versioned directory detection and skip behaviour.
 
