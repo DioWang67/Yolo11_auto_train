@@ -10,13 +10,14 @@
   - autotrain 自動訓練（`configs/autonomous_training.yaml` 出貨為 `enabled: false`）
   - `scripts/` 下的實驗腳本（`autotrain_*`、`vision_*`、`golden_*`、`bootstrap_poc.py` 等）
 - **將啟用、尚未完整（不急）**：PCBA1 的訓練，包含 anomalib 訓練與部署、位置檢測補訓。anomalib 的訓練和打包
-  （含相容性戳記）能跑，但部署沒有關卡、鎖和版本號，會直接覆寫；`baseline_only` 標記也沒有被強制
-  （規格書 LIF-08、LIF-09、TBD-06）。改到這條路徑前，先確認相關缺口處理了沒有，不要在缺口上再疊新功能。
+  （含相容性戳記與 `input_transform`）能跑；報告標為不可部署的結果，`deploy`／`package` 會拒絕（LIF-09），部署也有鎖。
+  但部署沒有版本號、會直接覆寫，也沒有驗收重播（規格書 LIF-08、TBD-06）。預設模型 Padim/layer1 分不出 Cable1/A
+  的板子；PatchCore 需要能離線取得的預訓練權重。改到這條路徑前，先確認相關缺口處理了沒有，不要在缺口上再疊新功能。
 - **新功能動手前先回答**：誰會用？什麼時候開始用？答不出來就先問使用者，不要先做。
 
 ## 2. 完成定義：測試全綠不等於完成
 
-回報「完成」前，下面三項都要做，回報裡附上指令與結果。做不到的項目要明寫「未驗證」和原因。
+回報「完成」前，下面四項都要做，回報裡附上指令與結果。做不到的項目要明寫「未驗證」和原因。
 
 1. **靜態檢查**（和 CI 的 quality job 相同）
    - `python -m ruff check src tests`
@@ -30,9 +31,16 @@
      沙盒裡 `models/<產品>/<區域>/yolo/deployment_manifest.yaml` 的版本有更新。
    - **畫面**（訓練工具、LabelImg）：實際開起來操作一次。
    - 假的 runner 和 mock 只能證明接線正確，不算「跑過」。
+4. **版本文件**：在同一個變更裡記錄，不要留到切版。
+   - `CHANGELOG.md` 的 `[Unreleased]` 加一條（本專案沒有修訂 Excel；版本號在 `pyproject.toml`）。
+   - 改動會影響整合系統時（訓練、部署、交接檔、模型包格式），也在 yolo11_inference 的
+     `docs/yolo_inference_RevisionNote.xlsx` 與 `_ZH_TW.xlsx` 各加一列，版本欄寫 `Unreleased`，Commit 證據寫
+     `訓練：<sha>`，兩版逐列對應。
+   - 驗證證據當下填：commit、CI run ID、測試數、環境、沙盒實際執行的結果。沒有的寫 `NOT RECORDED`，不要猜。
 
 由來：2026-10-19 升級 ML 套件後，mlflow 3.17 讓每個 YOLO 訓練工作在第一步靜默結束，狀態永遠停在「訓練中」。
-假 runner 的測試一直全綠，12-01 在沙盒裡真的訓練一次才發現。
+假 runner 的測試一直全綠，12-01 在沙盒裡真的訓練一次才發現。本專案的 CHANGELOG 從 2026-03-10 的 0.4.0 之後
+沒有再切版，09 月的 autotrain 工作完全沒有寫進去。
 
 ## 3. 程式碼守則
 
