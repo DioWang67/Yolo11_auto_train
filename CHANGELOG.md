@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- lint 棘輪：CI 依「檔案 × 規則」計算吞掉例外（`BLE001`、`S110`、`S112`、`E722`）、
+  過大函式（`C901`、`PLR0912`、`PLR0915`）與寫死密鑰（`S105`–`S107`）的筆數，任何一項
+  超過 `scripts/lint_baseline.json`（2026-12-02 為 171 筆）就失敗。`# noqa` 不算修好。
+  清掉舊違規後執行 `python scripts/lint_ratchet.py --update` 鎖住較低的數字。
+- `CLAUDE.md`：本專案的範圍（主路徑與凍結項目）、要求「真的跑一次」的完成定義
+  （沙盒裡用實際環境訓練，確認 `status.json` 進入終態），以及棘輪檢查不到的例外處理與測試守則。
+
 ### Changed
 - 訓練工具的配色與字型跟著推論端改用公司 CIS：主要按鈕由綠色改為 SINBON Blue
   （綠色只代表 OK），OK / 警告 / NG / 資訊的文字、底色與邊框改用推論端

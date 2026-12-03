@@ -1,0 +1,245 @@
+{
+ "ruff": "0.14.10",
+ "rules": [
+  "BLE001",
+  "C901",
+  "E722",
+  "PLR0912",
+  "PLR0915",
+  "S105",
+  "S106",
+  "S107",
+  "S110",
+  "S112"
+ ],
+ "paths": [
+  "src",
+  "tests"
+ ],
+ "counts": {
+  "src/picture_tool/anomalib_cli.py": {
+   "C901": 1
+  },
+  "src/picture_tool/augment/image_augmentor.py": {
+   "C901": 1
+  },
+  "src/picture_tool/augment/yolo_data_augmentor.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/autotrain/class_schema.py": {
+   "BLE001": 1
+  },
+  "src/picture_tool/autotrain/evaluator.py": {
+   "BLE001": 2
+  },
+  "src/picture_tool/autotrain/golden_candidates.py": {
+   "C901": 1
+  },
+  "src/picture_tool/autotrain/label_review.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/autotrain/labeling.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/autotrain/reports.py": {
+   "C901": 1
+  },
+  "src/picture_tool/autotrain/review_pack.py": {
+   "C901": 1
+  },
+  "src/picture_tool/bootstrap/auto_label.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/bootstrap/sample_quality.py": {
+   "BLE001": 1,
+   "C901": 1,
+   "S105": 1
+  },
+  "src/picture_tool/color/color_inspection.py": {
+   "BLE001": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/color/color_verifier.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 2
+  },
+  "src/picture_tool/color/threshold_calibration.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/config_validation.py": {
+   "C901": 1,
+   "PLR0912": 1
+  },
+  "src/picture_tool/eval/yolo_evaluator.py": {
+   "BLE001": 1,
+   "C901": 2,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/gui/annotation_panel.py": {
+   "BLE001": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/gui/app.py": {
+   "C901": 1
+  },
+  "src/picture_tool/gui/color_panel.py": {
+   "C901": 2,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/gui/config_editor.py": {
+   "C901": 1,
+   "PLR0912": 1
+  },
+  "src/picture_tool/gui/config_panel.py": {
+   "BLE001": 2
+  },
+  "src/picture_tool/gui/main_window.py": {
+   "BLE001": 3,
+   "C901": 3,
+   "PLR0912": 1,
+   "PLR0915": 2
+  },
+  "src/picture_tool/gui/operator_handoff.py": {
+   "C901": 9,
+   "PLR0912": 7,
+   "PLR0915": 3
+  },
+  "src/picture_tool/gui/pipeline_manager.py": {
+   "BLE001": 1
+  },
+  "src/picture_tool/gui/task_control_panel.py": {
+   "PLR0915": 1
+  },
+  "src/picture_tool/gui/task_thread.py": {
+   "PLR0915": 1
+  },
+  "src/picture_tool/infer/batch_infer.py": {
+   "C901": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/main_pipeline.py": {
+   "C901": 1,
+   "PLR0912": 1
+  },
+  "src/picture_tool/operator_acceptance.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/path_resolver.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/pending_annotations.py": {
+   "C901": 4,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/pipeline/core.py": {
+   "BLE001": 1
+  },
+  "src/picture_tool/pipeline/preflight.py": {
+   "C901": 1
+  },
+  "src/picture_tool/portable_training_package.py": {
+   "C901": 4,
+   "PLR0912": 4,
+   "PLR0915": 2
+  },
+  "src/picture_tool/position/position_calibration.py": {
+   "C901": 1
+  },
+  "src/picture_tool/position/position_config_gen.py": {
+   "C901": 2,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/position/position_gate.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/position/yolo_position_validator.py": {
+   "C901": 3,
+   "PLR0912": 3,
+   "PLR0915": 2
+  },
+  "src/picture_tool/quality/dataset_readiness.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/runtime_pair_deployment.py": {
+   "C901": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/split/dataset_splitter.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/tasks/bundle.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/tasks/deploy.py": {
+   "C901": 4,
+   "PLR0912": 2,
+   "PLR0915": 2
+  },
+  "src/picture_tool/tasks/training.py": {
+   "C901": 1
+  },
+  "src/picture_tool/train/anomalib_trainer.py": {
+   "C901": 1
+  },
+  "src/picture_tool/train/yolo_trainer.py": {
+   "C901": 3,
+   "PLR0912": 1,
+   "PLR0915": 2
+  },
+  "src/picture_tool/utils/detection_config.py": {
+   "C901": 2,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/utils/onnx_exporter.py": {
+   "C901": 2,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "src/picture_tool/utils/onnx_validation.py": {
+   "C901": 1,
+   "PLR0912": 1,
+   "PLR0915": 1
+  },
+  "tests/conftest.py": {
+   "C901": 2
+  },
+  "tests/test_dataset_manifest_lock.py": {
+   "BLE001": 2
+  },
+  "tests/test_full_pipeline_dryrun.py": {
+   "BLE001": 2
+  },
+  "tests/verify_annotation_async.py": {
+   "BLE001": 1,
+   "S110": 1
+  }
+ }
+}

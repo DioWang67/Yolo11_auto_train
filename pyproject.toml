@@ -125,6 +125,10 @@ exclude = [
     "src/picture_tool/libs/labelImg",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Only scripts/lint_ratchet.py selects S105-S107: fake tokens in tests are not secrets.
+"tests/*" = ["S105", "S106", "S107"]
+
 [tool.mypy]
 exclude = [
     "src/picture_tool/libs/.*" 
