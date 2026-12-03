@@ -7,8 +7,8 @@
 git clone <repo-url>
 cd Yolo11_auto_train
 
-# Install dependencies
-pip install -r requirements.txt
+# Install dependencies (locked set)
+pip install -r requirements/requirements.txt
 
 # Optional: Install GUI support
 pip install -e ".[gui]"
@@ -22,10 +22,12 @@ Create or edit `configs/my_project.yaml`:
 
 ```yaml
 pipeline:
-  default_tasks:
-    - dataset_splitter
-    - yolo_train
-    - yolo_evaluation
+  # `run` without --tasks/--task-groups executes every entry here whose
+  # `enabled` is not false (dependencies come from the code, not this list).
+  tasks:
+    - name: dataset_splitter
+    - name: yolo_train
+    - name: yolo_evaluation
 
 train_test_split:
   input:
@@ -39,7 +41,7 @@ train_test_split:
     test: 0.1
 
 yolo_training:
-  model: "yolov11n.pt"
+  model: "./models/yolo11n.pt"
   class_names: ["red", "green", "blue"]
   epochs: 50
   imgsz: 640
@@ -80,17 +82,18 @@ runs/detect/
 
 ### Train a Model
 ```bash
-python -m picture_tool.main_pipeline run --config configs/train.yaml --tasks yolo_train
+python -m picture_tool.main_pipeline run --config configs/default_pipeline.yaml --tasks yolo_train
 ```
 
 To force retrain even when data/config is unchanged (creates `train2`, `train3`, …):
 ```bash
-python -m picture_tool.main_pipeline run --config configs/train.yaml --tasks yolo_train --force
+python -m picture_tool.main_pipeline run --config configs/default_pipeline.yaml --tasks yolo_train --force
 ```
 
 ### Run Inference
 ```bash
-python -m picture_tool.infer.batch_infer --config configs/infer.yaml
+python -m picture_tool.main_pipeline run --config configs/default_pipeline.yaml \
+  --tasks batch_inference --weights <run>/weights/best.pt --infer-input <image dir>
 ```
 
 ### Export to ONNX
@@ -106,4 +109,4 @@ yolo_training:
 
 - See [Architecture](../ARCHITECTURE.md)
 - See [Config Reference](../config_reference.md)
-- See [Integration Guide (Train → Deploy)](../INTEGRATION_GUIDE.md)
+- See [Inference, Retraining and Deployment Loop](../SEAMLESS_WORKFLOW.md) and Architecture §7 for deployment

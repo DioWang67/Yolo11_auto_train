@@ -30,7 +30,7 @@
 - `dataset_splitter`：需原始影像/標註目錄與分割合數；輸出 train/val/test 影像與標註。
 - `dataset_lint`：需影像/標註目錄；輸出 lint 報告（CSV/圖示）。
 - `aug_preview`：需增強後影像/標註目錄；輸出增強預覽圖。
-- `yolo_train`：需 split 資料集、class_names、初始權重；輸出 runs/detect/<name>/weights/{best,last}.pt 及 log/metrics。每次重跑會自動遞增版本目錄（`train` → `train2` → `train3`）；資料與 config 未變時會自動 skip，需強制重跑請加 `--force`。
+- `yolo_train`：需 split 資料集、class_names、初始權重；輸出 runs/project/<name>/weights/{best,last}.pt 及 log/metrics。每次重跑會自動遞增版本目錄（`train` → `train2` → `train3`）；資料與 config 未變時會自動 skip，需強制重跑請加 `--force`。
 - `yolo_evaluation`：需權重與驗證集；輸出評估結果與指標。
 - `generate_report`：依訓練/評估結果產生報告；輸出 reports/*。
 - `batch_inference`：需輸入影像資料夾與權重；輸出推論結果（影像/CSV）。
@@ -51,12 +51,12 @@
 - 匯出推論設定（detection_config.yaml），包含 weights/conf/iou，若啟用 position_validation 則嵌入 position_config：
   ```bash
   picture-tool-pipeline run --config configs/default_pipeline.yaml --tasks yolo_train
-  # 輸出: runs/detect/<name>/detection_config.yaml
+  # 輸出: runs/project/<name>/detection_config.yaml
   ```
 - 批次推論（指定輸入/輸出、權重）：
   ```bash
   picture-tool-pipeline run --config configs/default_pipeline.yaml \
-    --tasks batch_inference --weights runs/detect/train/weights/best.pt \
+    --tasks batch_inference --weights runs/project/train/weights/best.pt \
     --infer-input data/raw/images --infer-output reports/infer
   ```
 - 顏色範本建立 + 批次顏色檢測：
@@ -73,7 +73,7 @@
   ```bash
   picture-tool-pipeline run --config configs/default_pipeline.yaml --tasks position_validation
   ```
-  輸出：`runs/detect/<name>/position_validation/position_validation.json`（或自訂 output_dir）。
+  輸出：`runs/project/<name>/position_validation/position_validation.json`（或自訂 output_dir）。
 
 ## 專案結構
 ```
@@ -86,7 +86,8 @@ Yolo11_auto_train/
 │  └─ resources/               # 內建範例設定
 ├─ configs/                    # 可覆蓋的設定 (default_pipeline.yaml, gui_presets.yaml)
 ├─ models/, data/, reports/, runs/ ...
-├─ pyproject.toml, requirements-dev.txt, README.md
+├─ requirements/               # 鎖定的依賴（requirements.txt、requirements-dev.txt）
+├─ pyproject.toml, README.md
 ```
 
 ## 安裝
@@ -98,7 +99,7 @@ python -m pip install .[gui]      # 需要 PyQt5 GUI 時
 ```bash
 python -m venv .venv
 . .venv/Scripts/activate          # PowerShell
-pip install -r requirements-dev.txt
+pip install -r requirements/requirements-dev.txt
 pip install -e .[dev,gui]
 ```
 
@@ -109,7 +110,7 @@ picture-tool-pipeline run --config configs/default_pipeline.yaml --task-groups f
 ```
 GUI：
 ```bash
-picture-tool-gui --config configs/gui_presets.yaml
+picture-tool-gui
 ```
 顏色檢測（LED）：
 ```bash
@@ -118,25 +119,21 @@ picture-tool-color-verify \
   --color-stats reports/led_qc/color_stats.json \
   --expected-map reports/led_qc/expected.csv
 ```
+
+## 現場啟動器
+現場不直接打指令，由推論端呼叫 `open_operator_training.bat`（它依序找 `PICTURE_TOOL_PYTHON`、`.venv`、固定的 conda 環境 `yolo_train_py311`，再跑 `picture_tool.doctor --runtime-only`）：`--check` 只檢查環境；`--open` 開啟訓練工具、不預選工作；`--import <zip>` 匯入可攜補訓包；`--label <request.json>` 替推論端「新模型」頁開 LabelImg；`<handoff.json> --background` 在背景執行一筆補訓或新模型工作。不帶參數等於 `--resume-latest`，只讀 `data/.operator_handoff/latest.json`，沒有可續跑的工作時會失敗。無人值守的 autotrain 用 `run_autotrain.bat`，見 [docs/AUTONOMOUS_TRAINING.md](docs/AUTONOMOUS_TRAINING.md)；細節見 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §2。
+
 ## 新增功能
 - 核心/CLI 拆分：任務執行集中在核心，CLI/GUI 只負責參數解析並自動處理依賴。
 - 實驗紀錄：train/eval 後在 `reports/experiments/*.yaml|json` 留存 config、環境、git commit、產物路徑與 metrics。
 - QC 彙總：`qc_summary` 任務（`picture-tool-pipeline run --tasks qc_summary`）會把 color verification / position validation / batch inference 輸出整合成一份 JSON。
-  支援 `/predict` 接口，接收圖片上傳，回傳 JSON 格式的偵測結果。
+- 健康檢查：`picture-tool-doctor --create-demo` 檢查 ffmpeg/torch/onnxruntime 等匯入並產生 `data/demo_doctor` 小型資料集。
+- 任務查詢：`picture-tool-pipeline list-tasks` 或 `picture-tool-pipeline describe <name>` 可查看可用任務、依賴與描述。
 
-### 3. 容器化部署 (Docker Deployment)
-支援標準化容器部署，適用於雲端或邊緣裝置。
-- **建置映像檔**：
-  ```bash
-  docker build -t picture-tool .
-  ```
-- **啟動服務**：
-  ```bash
-  docker run -p 8000:8000 picture-tool
-  ```
-  服務啟動後，API 將在 `http://localhost:8000` 上線。
+### 容器化部署（已失效）
+`deploy/` 底下的 Dockerfile／docker-compose 只打包 `serve.py` 與 MLflow，和站點部署無關，且已視為失效，見 [ARCHITECTURE §13](docs/ARCHITECTURE.md)。
 
-### 4. 數據版本控制 (DVC，選用)
+### 數據版本控制 (DVC，選用)
 DVC 不是本專案的依賴；要用時自行安裝（`pip install dvc`）。
 - **初始化**：
   ```bash
@@ -148,10 +145,6 @@ DVC 不是本專案的依賴；要用時自行安裝（`pip install dvc`）。
   picture-tool-pipeline run --tasks data_sync
   ```
 
-
-- 健康檢查：`picture-tool-doctor --create-demo` 檢查 ffmpeg/torch/onnxruntime 等匯入並產生 `data/demo_doctor` 小型資料集，可配合 `configs/demo_doctor.yaml` 直接跑。
-- 任務查詢：`picture-tool-pipeline list-tasks` 或 `picture-tool-pipeline describe <name>` 可查看可用任務、依賴與描述。
-
 ## 角色導向
 - **我只想完整跑一輪訓練（含 split/訓練/評估/報告）**
   `picture-tool-pipeline run --config configs/default_pipeline.yaml --task-groups full`
@@ -160,24 +153,30 @@ DVC 不是本專案的依賴；要用時自行安裝（`pip install dvc`）。
 - **我只想對現有推論圖做顏色 QC**  
   `picture-tool-color-verify --input-dir data/led_qc/infer --color-stats reports/led_qc/color_stats.json --output-json reports/led_qc/verify.json --output-csv reports/led_qc/verify.csv`  
   如需依檔名推 expected，加 `--expected-from-name`；有 mapping 就帶 `--expected-map <csv>`.
-- **我只想做位置驗證**  
-  確保已訓練好的權重在 `runs/detect/<name>/weights/best.pt`，config 設好 product/area：  
-  position_validation:
-    enabled: true
-    product: Cable1          # 必填
-    area: A                  # 必填
-    config_path: ./models/yolo/position_config.yaml   # 或直接填 config: {...}
-    sample_dir: ./data/split/val/images               # 選填，預設 dataset_dir/val/images
-    weights: null            # 選填，預設 runs/detect/<name>/weights/best.pt
-    output_dir: ./reports/position_validation         # 選填
-    conf: 0.25               # 選填
-    device: auto             # 選填
-    tolerance_override: null # 選填，百分比
-```
-> Note: class names must match the model; with `auto_generate: true`, training derives expected boxes from human-verified YOLO labels, saves `runs/detect/<name>/auto_position_config.yaml`, and includes the gated position config in the exported detection config. See [位置檢測補訓與部署](docs/POSITION_RETRAINING_DEPLOYMENT.md).
-2. 確認 `yolo_training.project/name` 指向已有訓練結果（預設 `runs/detect/train`）。
+- **我只想做位置驗證**：依下列步驟。
+
+1. 確保已訓練好的權重在 `runs/project/<name>/weights/best.pt`，config 設好 product/area（`position_validation` 在 `yolo_training` 底下）：
+
+   ```yaml
+   yolo_training:
+     position_validation:
+       enabled: true
+       product: Cable1          # 必填
+       area: A                  # 必填
+       config_path: ./models/yolo/position_config.yaml   # 或直接填 config: {...}
+       sample_dir: ./data/split/val/images               # 選填，預設 dataset_dir/val/images
+       weights: null            # 選填，預設 runs/project/<name>/weights/best.pt
+       output_dir: ./reports/position_validation         # 選填
+       conf: 0.25               # 選填
+       device: auto             # 選填
+       tolerance_override: null # 選填，百分比
+   ```
+
+   > Note: class names must match the model; with `auto_generate: true`, training derives expected boxes from human-verified YOLO labels, saves `runs/project/<name>/auto_position_config.yaml`, and includes the gated position config in the exported detection config. See [位置檢測補訓與部署](docs/POSITION_RETRAINING_DEPLOYMENT.md).
+2. 確認 `yolo_training.project/name` 指向已有訓練結果（預設 `runs/project/train`；以 `--product P,A` 執行時是 `runs/<P>/<A>/train`）。
 3. 執行：GUI 勾選「Position Validation」，或 CLI `--tasks position_validation`。
-4. 輸出：`runs/detect/<name>/position_validation/position_validation.json`（或自訂 `output_dir`）。
+4. 輸出：`runs/project/<name>/position_validation/position_validation.json`（或自訂 `output_dir`）。
+
 > `enabled: false` 會直接跳過且不產出檔案。
 
 ## 顏色檢測流程
@@ -186,10 +185,10 @@ DVC 不是本專案的依賴；要用時自行安裝（`pip install dvc`）。
 
 ## 部署到 yolo11_inference
 
-訓練完成後，可使用 `deploy` 任務自動將產物複製到 yolo11_inference：
+訓練完成後，可使用 `deploy` 任務經過各道 Gate 發布到 yolo11_inference（需先在設定檔設 `yolo_training.deploy.enabled: true`；`deploy` 依賴 `yolo_evaluation` → `yolo_train`，資料與設定沒變時訓練會自動 skip）：
 
 ```bash
-picture-tool-pipeline run --config configs/Cable1.yaml --tasks deploy
+picture-tool-pipeline run --config configs/default_pipeline.yaml --product Cable1,A --tasks deploy
 ```
 
 外部／遠端訓練的 ONNX 不可單獨複製進產線。請連同來源 PT 與 export contract 執行成對驗證部署：
@@ -199,7 +198,7 @@ picture-tool-runtime-pair --weights best.onnx --training-weights best.pt \
   --contract runtime_export_manifest.json --product Cable1 --area A --deploy
 ```
 
-完整的訓練→推論整合流程請參考 **[docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md)**。
+deploy 的交易與 Gate 見 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §7**；推論複核 → 補訓 → 部署 → 上線的閉環見 **[docs/SEAMLESS_WORKFLOW.md](docs/SEAMLESS_WORKFLOW.md)**。部署不等於上線：產品有生效中的檢測發版時，要在推論端啟用候選發版後產線才會換模型。
 
 ## 測試與建置
 ```bash
