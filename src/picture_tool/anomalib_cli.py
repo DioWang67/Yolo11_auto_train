@@ -70,6 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
     deploy.add_argument("--area", required=True)
     deploy.add_argument("--threshold", type=float, default=0.5)
     deploy.add_argument("--force", action="store_true", help="Overwrite existing deployed files.")
+    deploy.add_argument(
+        "--allow-unvalidated",
+        action="store_true",
+        help=(
+            "Deploy a run its report marks unusable (no abnormal images, or not trained on "
+            "the station's input format). Sandbox experiments only."
+        ),
+    )
     package = subparsers.add_parser(
         "package",
         help="Create a zip package that can be extracted under yolo11_inference/models.",
@@ -80,6 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
     package.add_argument("--area", required=True)
     package.add_argument("--threshold", type=float, default=0.5)
     package.add_argument("--force", action="store_true", help="Overwrite existing package files.")
+    package.add_argument(
+        "--allow-unvalidated",
+        action="store_true",
+        help="Package a run its report marks unusable. Sandbox experiments only.",
+    )
     return parser
 
 
@@ -141,8 +154,9 @@ def main(argv: list[str] | None = None) -> int:
                 area=args.area,
                 threshold=args.threshold,
                 force=args.force,
+                allow_unvalidated=args.allow_unvalidated,
             )
-        except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
+        except (FileNotFoundError, FileExistsError, ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Anomalib deploy failed: {exc}\n")
 
         print(f"Deploy directory: {deployment_result.deploy_dir}")
@@ -167,8 +181,9 @@ def main(argv: list[str] | None = None) -> int:
                 area=args.area,
                 threshold=args.threshold,
                 force=args.force,
+                allow_unvalidated=args.allow_unvalidated,
             )
-        except (FileNotFoundError, FileExistsError, ValueError, OSError) as exc:
+        except (FileNotFoundError, FileExistsError, ValueError, OSError, RuntimeError) as exc:
             parser.exit(1, f"Anomalib package failed: {exc}\n")
 
         print(f"Package zip: {package_result.zip_path}")

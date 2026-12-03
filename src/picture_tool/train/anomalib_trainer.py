@@ -7,13 +7,14 @@ import platform
 import shutil
 import zipfile
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterator
 
 import yaml  # type: ignore[import]
 
-from picture_tool.train import anomalib_compat
+from picture_tool.train import anomalib_compat, anomalib_station_input
+from picture_tool.train.anomalib_station_input import STATION_INPUT_TRANSFORM
 
 IMAGE_EXTENSIONS = (".bmp", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp")
 
@@ -277,7 +278,7 @@ def train_anomalib(
         ValueError: If configuration or dataset layout is invalid.
     """
     log = logger or logging.getLogger(__name__)
-    cfg = parse_anomalib_training_config(config)
+    source_cfg = parse_anomalib_training_config(config)
 
     try:
         from anomalib.engine import Engine  # type: ignore
@@ -288,6 +289,7 @@ def train_anomalib(
             "requirements/requirements.txt into the training environment."
         ) from exc
 
+    cfg = _with_station_input(source_cfg, log)
     datamodule = _build_datamodule(cfg)
     model = _build_model(cfg)
     trainer_kwargs = _trainer_kwargs(cfg)
@@ -309,9 +311,45 @@ def train_anomalib(
     except Exception as exc:
         raise RuntimeError(f"Anomalib training failed: {exc}") from exc
 
-    _write_training_metadata(expected_run_dir, cfg)
+    _write_training_metadata(
+        expected_run_dir, cfg, station_input=STATION_INPUT_TRANSFORM, source_root=source_cfg.root
+    )
     log.info("Anomalib training complete: %s", expected_run_dir)
     return expected_run_dir
+
+
+def _with_station_input(cfg: AnomalibTrainingConfig, log: logging.Logger) -> AnomalibTrainingConfig:
+    """Train on the picture the station feeds anomalib, not on the folder's raw files.
+
+    See :mod:`picture_tool.train.anomalib_station_input`. The converted copy
+    lives next to the run output, so the source folders are never modified.
+    """
+    station_root = cfg.project / "station_input" / cfg.name
+    if station_root.exists():
+        shutil.rmtree(station_root)
+
+    def convert(folder: Path | None, *, masks: bool = False) -> Path | None:
+        if folder is None:
+            return None
+        try:
+            relative = folder.relative_to(cfg.root)
+        except ValueError:
+            relative = Path(folder.name)
+        target = station_root / relative
+        written = anomalib_station_input.convert_tree(folder, target, masks=masks)
+        log.info("Station-format training input: %d files %s -> %s", written, folder, target)
+        return target
+
+    normal_dir = convert(cfg.normal_dir)
+    assert normal_dir is not None  # normal_dir is required by the config
+    return replace(
+        cfg,
+        root=station_root,
+        normal_dir=normal_dir,
+        abnormal_dir=convert(cfg.abnormal_dir),
+        normal_test_dir=convert(cfg.normal_test_dir),
+        mask_dir=convert(cfg.mask_dir, masks=True),
+    )
 
 
 def train_anomalib_folder(
@@ -456,6 +494,13 @@ def _write_folder_training_report(
         else 0
     )
     baseline_only = abnormal_count == 0
+    station_input = _read_station_input(run_dir)
+    warnings = _folder_training_warnings(baseline_only)
+    if station_input != STATION_INPUT_TRANSFORM:
+        warnings.append(
+            "This run was not trained on the station's input format "
+            "(640x640 letterbox, JPEG); the station would see different pictures."
+        )
     report_path = run_dir / "training_report.json"
     report = {
         "product": product,
@@ -464,10 +509,11 @@ def _write_folder_training_report(
         "run_dir": str(run_dir),
         "checkpoint_path": str(checkpoint_path) if checkpoint_path else None,
         "baseline_only": baseline_only,
-        "usable_for_deployment": not baseline_only,
+        "usable_for_deployment": not baseline_only and station_input == STATION_INPUT_TRANSFORM,
+        "station_input": station_input,
         "normal_image_count": normal_count,
         "abnormal_image_count": abnormal_count,
-        "warnings": _folder_training_warnings(baseline_only),
+        "warnings": warnings,
         "model_option": asdict(MODEL_OPTIONS[parsed_cfg.model]),
         "config": cfg["anomalib_training"],
     }
@@ -499,11 +545,12 @@ def infer_anomalib_folder_layout(input_dir: Path) -> dict[str, Path | None]:
     if not base.exists():
         raise ValueError(f"Input folder does not exist: {base}")
 
+    # The YOLO split (split/train/images) is never a candidate: those images were
+    # letterboxed and augmented for YOLO. Falling back to it silently is how the
+    # PCBA1/B model was trained on pictures the station never shows it.
     candidates = [
         (base / "anomalib", Path("train/good")),
         (base, Path("train/good")),
-        (base / "split", Path("train/images")),
-        (base, Path("split/train/images")),
         (base, Path("good")),
     ]
     for root, normal_rel in candidates:
@@ -511,7 +558,12 @@ def infer_anomalib_folder_layout(input_dir: Path) -> dict[str, Path | None]:
         if normal_abs.exists() and _count_images(normal_abs) > 0:
             return _layout_with_optional_test_dirs(root, normal_rel)
 
-    if _count_images(base) > 0:
+    # A plain image folder, but only a flat one: a product folder would pull in
+    # raw/, processed/ and the YOLO split alike, since the count is recursive.
+    direct_images = sum(
+        1 for path in base.iterdir() if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+    )
+    if direct_images > 0 and direct_images == _count_images(base):
         return {
             "root": base.parent,
             "normal_dir": Path(base.name),
@@ -521,9 +573,21 @@ def infer_anomalib_folder_layout(input_dir: Path) -> dict[str, Path | None]:
         }
 
     raise ValueError(
-        "No normal training images found. Expected one of: split/train/images, "
-        "train/good, anomalib/train/good, good, or a direct image folder."
+        "No anomalib training images found. Put camera frames of good parts in "
+        "anomalib/train/good (abnormal ones in anomalib/test/bad), or point at a flat "
+        "folder of good frames. The YOLO split is not used: its images were prepared "
+        "for YOLO, not taken the way the station takes them."
     )
+
+
+def _read_station_input(run_dir: Path) -> dict[str, Any] | None:
+    metadata_path = run_dir / "training_metadata.json"
+    try:
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    value = metadata.get("station_input")
+    return value if isinstance(value, dict) else None
 
 
 def supported_anomalib_models() -> list[AnomalibModelOption]:
@@ -543,6 +607,7 @@ def deploy_anomalib_run(
     area: str,
     threshold: float = 0.5,
     force: bool = False,
+    allow_unvalidated: bool = False,
 ) -> AnomalibDeploymentResult:
     """Deploy a trained Anomalib run into yolo11_inference model layout.
 
@@ -553,6 +618,9 @@ def deploy_anomalib_run(
         area: Area name.
         threshold: Runtime anomaly score threshold.
         force: Overwrite existing deployed files.
+        allow_unvalidated: Deploy a run its report marks unusable (no abnormal
+            images, or not trained on the station's input format). For
+            experiments in a sandbox only; the deployed config keeps the marks.
 
     Returns:
         Deployment result summary.
@@ -560,6 +628,8 @@ def deploy_anomalib_run(
     Raises:
         FileNotFoundError: If required source files are missing.
         FileExistsError: If destination files exist and ``force`` is false.
+        AnomalibDeploymentRefused: If the run is not usable for deployment and
+            ``allow_unvalidated`` is false.
     """
     resolved_run = run_dir.expanduser()
     checkpoint = _find_checkpoint(resolved_run)
@@ -574,8 +644,70 @@ def deploy_anomalib_run(
     warnings = list(report.get("warnings") or [])
     if baseline_only and not warnings:
         warnings = _folder_training_warnings(True)
+    _refuse_unusable(resolved_run, usable_for_deployment, warnings, allow_unvalidated)
 
     deploy_dir = inference_root / "models" / product / area / "anomalib"
+    deploy_dir.mkdir(parents=True, exist_ok=True)
+    # Same lock as the YOLO deploy and the station's version switching.
+    from picture_tool.tasks.deploy import _acquire_deploy_lock, _release_deploy_lock
+
+    lock_dir = _acquire_deploy_lock(deploy_dir, timeout_seconds=30.0)
+    try:
+        return _write_anomalib_deployment(
+            deploy_dir,
+            checkpoint=checkpoint,
+            resolved_run=resolved_run,
+            report=report,
+            model_option=model_option,
+            product=product,
+            area=area,
+            threshold=threshold,
+            force=force,
+            baseline_only=baseline_only,
+            usable_for_deployment=usable_for_deployment,
+            warnings=warnings,
+        )
+    finally:
+        _release_deploy_lock(lock_dir)
+
+
+class AnomalibDeploymentRefused(RuntimeError):
+    """A run its own training report marks as not usable for deployment."""
+
+
+def _refuse_unusable(
+    run_dir: Path, usable_for_deployment: bool, warnings: list[str], allow_unvalidated: bool
+) -> None:
+    """Enforce the report's usable_for_deployment mark for deploys and packages.
+
+    The mark used to be recorded and then ignored (spec LIF-09): the PCBA1/B
+    baseline model reached the station regardless.
+    """
+    if usable_for_deployment or allow_unvalidated:
+        return
+    raise AnomalibDeploymentRefused(
+        f"{run_dir} is not usable for deployment: "
+        + ("; ".join(warnings) or "its training report does not say it is")
+        + ". Train with abnormal test images on the station's input format, or pass "
+        "--allow-unvalidated for a sandbox experiment."
+    )
+
+
+def _write_anomalib_deployment(
+    deploy_dir: Path,
+    *,
+    checkpoint: Path,
+    resolved_run: Path,
+    report: dict[str, Any],
+    model_option: AnomalibModelOption,
+    product: str,
+    area: str,
+    threshold: float,
+    force: bool,
+    baseline_only: bool,
+    usable_for_deployment: bool,
+    warnings: list[str],
+) -> AnomalibDeploymentResult:
     weights_dir = deploy_dir / "weights"
     dest_checkpoint = weights_dir / "model.ckpt"
     dest_report = deploy_dir / "training_report.json"
@@ -629,8 +761,12 @@ def package_anomalib_run(
     area: str,
     threshold: float = 0.5,
     force: bool = False,
+    allow_unvalidated: bool = False,
 ) -> AnomalibPackageResult:
     """Create a zip package that can be extracted under yolo11_inference/models.
+
+    A package is a deployment by hand, so it is held to the same rule as
+    :func:`deploy_anomalib_run`.
 
     Args:
         run_dir: Anomalib run directory containing ``weights/lightning/*.ckpt``.
@@ -639,6 +775,7 @@ def package_anomalib_run(
         area: Area name used in the inference models path.
         threshold: Runtime anomaly score threshold.
         force: Overwrite an existing package zip/files.
+        allow_unvalidated: Package a run its report marks unusable (sandbox only).
 
     Returns:
         Package result summary.
@@ -646,6 +783,8 @@ def package_anomalib_run(
     Raises:
         FileNotFoundError: If required source files are missing.
         FileExistsError: If destination files exist and ``force`` is false.
+        AnomalibDeploymentRefused: If the run is not usable for deployment and
+            ``allow_unvalidated`` is false.
     """
     resolved_run = run_dir.expanduser()
     checkpoint = _find_checkpoint(resolved_run)
@@ -660,6 +799,7 @@ def package_anomalib_run(
     warnings = list(report.get("warnings") or [])
     if baseline_only and not warnings:
         warnings = _folder_training_warnings(True)
+    _refuse_unusable(resolved_run, usable_for_deployment, warnings, allow_unvalidated)
 
     safe_model = model_option.name.replace("/", "_")
     package_name = f"{product}_{area}_anomalib_{safe_model}_package"
@@ -898,7 +1038,7 @@ def _stamp_checkpoint(
     """
     image_size = int((report.get("config") or {}).get("image_size", 256))
     try:
-        return anomalib_compat.compute_stamp(
+        stamp = anomalib_compat.compute_stamp(
             checkpoint,
             class_path=model_option.class_path,
             image_size=image_size,
@@ -908,6 +1048,9 @@ def _stamp_checkpoint(
             f"Cannot stamp Anomalib checkpoint {checkpoint} for deployment: {exc}. "
             "Only checkpoints trained with Anomalib 2.x can be packaged."
         ) from exc
+    # The pictures the model was trained on; the station can compare it with
+    # what it feeds the model. None for runs trained before it was recorded.
+    return {**stamp, "input_transform": report.get("station_input")}
 
 
 def _folder_training_warnings(baseline_only: bool) -> list[str]:
@@ -1149,7 +1292,13 @@ def _anomalib_symlink_patch(enabled: bool) -> Iterator[None]:
         engine_module.create_versioned_dir = original
 
 
-def _write_training_metadata(run_dir: Path, cfg: AnomalibTrainingConfig) -> None:
+def _write_training_metadata(
+    run_dir: Path,
+    cfg: AnomalibTrainingConfig,
+    *,
+    station_input: dict[str, Any] | None = None,
+    source_root: Path | None = None,
+) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     metadata = {
         "config": _json_safe_config(cfg),
@@ -1157,6 +1306,10 @@ def _write_training_metadata(run_dir: Path, cfg: AnomalibTrainingConfig) -> None
         "abnormal_image_count": _count_images(cfg.abnormal_dir)
         if cfg.abnormal_dir is not None
         else 0,
+        # Absent on runs trained before 2026-12-02: those saw the folder's raw
+        # files, not the station's picture, and cannot be deployed.
+        "station_input": station_input,
+        "source_root": str(source_root) if source_root is not None else None,
     }
     (run_dir / "training_metadata.json").write_text(
         json.dumps(metadata, indent=2, sort_keys=True),
