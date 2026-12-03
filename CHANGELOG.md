@@ -7,34 +7,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.5.0] — 2026-12-03
+
+把 0.4.0（2026-03-10）之後累積的內容切成一版。本版打包的 anomalib 模型帶有相容性戳記
+（含 `input_transform`），這是 yolo11_inference 2.0.0 載入 anomalib 模型的前提：以前打包的
+anomalib 1.x 模型，2.0.0 的檢測站會拒絕載入，必須用本版重新訓練、打包。執行環境只剩
+Python 3.11（conda `yolo_train_py311`）。
+
+autotrain 與 anomalib 部署在本版都沒有在產線工位上啟用。
+
 ### Added
 - lint 棘輪：CI 依「檔案 × 規則」計算吞掉例外（`BLE001`、`S110`、`S112`、`E722`）、
   過大函式（`C901`、`PLR0912`、`PLR0915`）與寫死密鑰（`S105`–`S107`）的筆數，任何一項
   超過 `scripts/lint_baseline.json`（2026-12-02 為 171 筆）就失敗。`# noqa` 不算修好。
   清掉舊違規後執行 `python scripts/lint_ratchet.py --update` 鎖住較低的數字。
 - `CLAUDE.md`：本專案的範圍（主路徑與凍結項目）、要求「真的跑一次」的完成定義
-  （沙盒裡用實際環境訓練，確認 `status.json` 進入終態），以及棘輪檢查不到的例外處理與測試守則。
-
-### Fixed
-- anomalib 訓練改用站上實際送給模型的影像：檢測站會先把相機畫面縮成 640×640、
-  上下補黑邊、存成 JPEG 才交給 anomalib，訓練端以前直接用資料夾裡的原檔。
-  兩邊不一致時，模型對站上每一張畫面都打 1.0 分（Cable1/A 實測 AUROC 0.49；
-  PCBA1/B 模型對相機原圖全判 NG）。現在訓練前會照同樣步驟轉換（原始資料夾不動），
-  並把轉換方式寫進訓練 metadata 與相容性戳記（`input_transform`）。
-- anomalib 資料夾偵測不再默默拿 YOLO 的 `split/train/images`（那是 YOLO 處理過的圖），
-  也不再把整個產品資料夾遞迴當成良品；找不到 `anomalib/train/good` 就明確報錯。
-- 訓練報告標為不可部署（沒有異常樣本，或不是用站上格式訓練）的模型，`deploy` 與
-  `package` 都會拒絕（規格書 LIF-09）；沙盒實驗需明確加 `--allow-unvalidated`。
-  anomalib 部署也改用和 YOLO 部署相同的 `.deploy.lock`。
-
-### Changed
-- 訓練工具的配色與字型跟著推論端改用公司 CIS：主要按鈕由綠色改為 SINBON Blue
-  （綠色只代表 OK），OK / 警告 / NG / 資訊的文字、底色與邊框改用推論端
-  `app/gui/theme.py` 的同一組值，字型改為 Calibri + 微軟正黑體（應用程式字型用
-  family 清單設定，避免 Calibri 沒有中文字時落到系統的明體）。只改
-  `gui/theme.py` 的數值，各畫面仍只引用 token。
-
-### Added
+  （沙盒裡用實際環境訓練，確認 `status.json` 進入終態）、隨變更一起記錄的版本文件（`[Unreleased]`
+  條目；改到訓練、部署或交接行為的 PR 合併後當天升版），以及棘輪檢查不到的例外處理與測試守則。
 - 新增 `new_model` 工作類型（schema-6 handoff 的 `job_kind`），由推論站工程控制台的
   「新模型」頁送出：用工程人員自己挑選、標註的圖片，從 `models/yolo11n.pt` 訓練一個
   全新模型。訓練參數改用從頭訓練的設定（`apply_fresh_training`：不凍結層、使用預設
@@ -56,6 +47,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `tests/data/color_conformance.json`（顏色模型直接內嵌，所以各自的測試不需要
   對方的 checkout 就能跑），各自把自己釘在案例上；workspace CI 比對兩份副本
   是否相同。已知的合理差異記錄在 `known_divergences` 並附理由，而不是被抹掉。
+- 自動補訓（autotrain）平行路徑：把已標註的圖片放進 inbox，或由唯讀收集器挑出沒人覆核的
+  失敗檢測，用現役模型的訓練配方訓練挑戰者模型，在鎖定的 golden set 上與現役模型比較，最後
+  產出附建議的報告；`run_autotrain.bat` 執行一輪，訓練中途崩潰可續跑。它從不部署，採用挑戰者
+  仍是推論端發版流程中的具名人工操作。冷啟動時可由視覺模型草擬標註，所有對外呼叫都要通過
+  預設拒絕的 `PICTURE_TOOL_VISION_CALLS` 閘門，且視覺模型的判定不能讓失敗變成通過。出貨的
+  `configs/autonomous_training.yaml` 為 `enabled: false`，此時所有入口在碰到檔案系統前就拒絕；
+  目前沒有工位啟用（`src/picture_tool/autotrain/`、`docs/AUTONOMOUS_TRAINING.md`）。
 - Operator review handoff for confirmed OK, overkill, missed detections,
   annotation repair and color-only calibration routes with stable SHA-256
   sample identities.
@@ -65,10 +63,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   PT, preserves station settings and publishes `config.yaml` last.
 - Dataset readiness and family-aware train/validation/test separation,
   including reviewed-sample routing and leakage checks.
-- Runtime profile diagnostics for the supported Python 3.10/3.11 dependency
-  sets used by Picture Tool.
+- Runtime profile diagnostics (`doctor.py`) for the supported dependency set.
+  Since the 2026-10 ML stack upgrade only the Python 3.11 profile remains
+  (see Changed).
+- `_find_latest_run_dir()` helper in `tasks/training.py` — finds the most recently modified run directory matching the Ultralytics version pattern (`^<name>\d*$`).
+- 6 new tests in `tests/test_pipeline_skip.py` covering versioned directory detection and skip behaviour.
 
 ### Changed
+- 訓練工具的配色與字型跟著推論端改用公司 CIS：主要按鈕由綠色改為 SINBON Blue
+  （綠色只代表 OK），OK / 警告 / NG / 資訊的文字、底色與邊框改用推論端
+  `app/gui/theme.py` 的同一組值，字型改為 Calibri + 微軟正黑體（應用程式字型用
+  family 清單設定，避免 Calibri 沒有中文字時落到系統的明體）。只改
+  `gui/theme.py` 的數值，各畫面仍只引用 token。
 - `docs/SEAMLESS_WORKFLOW.md` 不再宣稱部署後下一次檢測就載入新模型：有生效中
   檢測發版的產品，檢測讀的是發版固定的設定，要在主 GUI「工程控制台 → 模型補訓」
   驗收候選發版並上線後才會切換。
@@ -122,6 +128,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     經 mlflow 帶入），否則在 Windows 產生的 lockfile 會在 Linux CI 安裝失敗。
 
 ### Fixed
+- anomalib 訓練改用站上實際送給模型的影像：檢測站會先把相機畫面縮成 640×640、
+  上下補黑邊、存成 JPEG 才交給 anomalib，訓練端以前直接用資料夾裡的原檔。
+  兩邊不一致時，模型對站上每一張畫面都打 1.0 分（Cable1/A 實測 AUROC 0.49；
+  PCBA1/B 模型對相機原圖全判 NG）。現在訓練前會照同樣步驟轉換（原始資料夾不動），
+  並把轉換方式寫進訓練 metadata 與相容性戳記（`input_transform`）。
+- anomalib 資料夾偵測不再默默拿 YOLO 的 `split/train/images`（那是 YOLO 處理過的圖），
+  也不再把整個產品資料夾遞迴當成良品；找不到 `anomalib/train/good` 就明確報錯。
+- 訓練報告標為不可部署（沒有異常樣本，或不是用站上格式訓練）的模型，`deploy` 與
+  `package` 都會拒絕（規格書 LIF-09）；沙盒實驗需明確加 `--allow-unvalidated`。
+  anomalib 部署也改用和 YOLO 部署相同的 `.deploy.lock`。
 - 鎖定的訓練環境自 2026-10-19 升級 ML 套件後（mlflow 3.17），每個 YOLO 訓練工作
   （含補訓）一進入 `yolo_train` 就靜默結束：mlflow 3.x 預設拒絕本專案使用的
   `./mlruns` 檔案式追蹤，丟出 `TrackingInfrastructureError`；這個例外不在工作執行緒
@@ -241,10 +257,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   redirect tests into live station data.
 - `yolo_train` skip logic now checks the **latest versioned run directory** (`train`, `train2`, …) instead of always checking the base `train/` directory. This prevented the skip message from correctly reflecting which run was current after force-runs.
 - Changed `exist_ok=False` in YOLO trainer so each forced retrain creates a new versioned run directory instead of overwriting the previous one.
-
-### Added
-- `_find_latest_run_dir()` helper in `tasks/training.py` — finds the most recently modified run directory matching the Ultralytics version pattern (`^<name>\d*$`).
-- 6 new tests in `tests/test_pipeline_skip.py` covering versioned directory detection and skip behaviour.
 
 ---
 

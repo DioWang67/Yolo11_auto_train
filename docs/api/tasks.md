@@ -28,11 +28,14 @@ Runs offline position validation using trained weights and sample images. Reads 
 
 ## Task Registry
 
-All training tasks are registered in `TASKS`:
+Training tasks are registered in `picture_tool.tasks.training.TASKS`; `artifact_bundle`
+and `deploy` come from `picture_tool.tasks.bundle` and `picture_tool.tasks.deploy`:
 
 | Task name | `run` function | `skip_fn` | Dependencies |
 |-----------|---------------|-----------|--------------|
 | `yolo_train` | `run_yolo_train` | `skip_yolo_train` | `dataset_splitter` |
+| `anomalib_train` | `run_anomalib_train` | `skip_anomalib_train` | — |
+| `anomalib_package` | `run_anomalib_package` | — | — |
 | `yolo_evaluation` | `run_yolo_evaluation` | — | `yolo_train` |
 | `position_validation` | `run_position_validation_task` | — | — |
 | `artifact_bundle` | `run_artifact_bundle` | — | — |

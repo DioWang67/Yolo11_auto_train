@@ -1,23 +1,31 @@
 # Configuration Reference
 
-This document summarises the keys expected in `picture_tool/resources/default_pipeline.yaml`, the
-default values, and typical usage patterns so new frontends or automation can
-build valid configs without reading the entire YAML manually.
+This document summarises the keys expected in `configs/default_pipeline.yaml` (the
+packaged `picture_tool/resources/default_pipeline.yaml` is used only when the config
+file is missing), the default values, and typical usage patterns so new frontends or
+automation can build valid configs without reading the entire YAML manually.
 
 ## Top-level structure
 
 ```
 pipeline:                # Task orchestration and logging
 format_conversion:       # Image format conversion settings
+anomaly_detection:       # Classical statistical anomaly masks (not Anomalib)
+anomalib_training:       # Anomalib training (anomalib_train task)
+anomalib_package:        # Anomalib packaging for yolo11_inference (anomalib_package task)
 image_augmentation:      # Generic image augmentation
 yolo_augmentation:       # YOLO specific augmentation
 train_test_split:        # Dataset splitter settings
-yolo_training:           # Ultralytics YOLO training / export
+yolo_training:           # Ultralytics YOLO training / export / deploy
+yolo_evaluation:         # Evaluation settings and the evaluation gate (`gate`)
 batch_inference:         # Bulk inference after training
+report:                  # Training report output (generate_report)
+dataset_readiness:       # Pre-training readiness checks (review manifest, minimum counts)
 dataset_lint (optional)  # Dataset lint/preview helpers
 aug_preview (optional)   # Augmentation preview output
 color_inspection (opt.)  # Colour inspection workflow configuration
-data_sync (optional)     # DVC data synchronization
+color_verification:      # Offline colour verification
+tracking:                # Experiment tracking (MLflow by default)
 ```
 
 Below sections outline the most frequently adjusted blocks. All paths are
@@ -92,7 +100,9 @@ interpreted relative to the project root unless stated otherwise.
 | `position_validation`      | mapping     | Optional position validation config (see below). |
 | `export_detection_config`  | mapping     | Post-training export settings (thresholds, output dir, expected items). |
 | `export_onnx`              | mapping     | Post-training ONNX export settings. |
+| `export_runtime`           | mapping     | Optional replacement for `export_onnx` (`format`: onnx, openvino, engine, torchscript). |
 | `artifact_bundle`          | mapping     | Controls bundling of outputs (weights, configs, results). |
+| `deploy`                   | mapping     | Deploy task: `enabled`, `inference_models_dir`, `product`, `area`, `version`, plus `runtime_pair_verification` and `acceptance_gate`. See [ARCHITECTURE §7](ARCHITECTURE.md). |
 
 ### `position_validation`
 Common keys: `enabled` (bool), `product` (str), `area` (str), `imgsz`, `sample_dir`,
@@ -152,14 +162,10 @@ This block controls the LED/顏色檢測 workflow. Important keys:
 
 ---
 
-## Data Sync (`data_sync`)
+## Data Sync (`data_sync` task)
 
-Optional configuration block for synchronising raw datasets via DVC before the pipeline starts.
-
-| Key | Type | Description |
-|---|---|---|
-| `enabled` | bool | Whether to execute the data_sync task when implicitly called in a group. |
-| `remote` (opt.) | str | Specifies a particular DVC remote to pull from. |
+The `data_sync` task runs `dvc pull` when both the `dvc` command and a `.dvc/`
+repository are present, and skips otherwise. It reads no config block.
 
 ---
 
@@ -181,10 +187,10 @@ The CLI supports overriding specific configuration values dynamically:
 - `--infer-input`, `--infer-output`: Overrides inference targets.
 
 **The `--product` Flag (Extremely Useful)**
-The `--product <name>` argument is a powerful override shortcut that configures the entire pipeline for a specific product without rewriting the YAML. It implicitly performs the following rebindings:
-1. `yolo_augmentation.input.image_dir` -> `data/raw/<product>/images`
-2. `yolo_augmentation.input.label_dir` -> `data/raw/<product>/labels`
-3. `yolo_training.name` -> `<product>`
+The `--product <name>` argument (or `--product <name>,<area>`) is a powerful override shortcut that configures the entire pipeline for a specific product without rewriting the YAML. It implicitly performs the following rebindings (`path_resolver.py`; `[/<area>]` only when an area is given):
+1. `yolo_augmentation.input.image_dir` -> `data/<product>[/<area>]/raw/images`
+2. `yolo_augmentation.input.label_dir` -> `data/<product>[/<area>]/raw/labels`
+3. `yolo_training.project` -> `runs/<product>[/<area>]`, `yolo_training.name` -> `train`
 4. `yolo_training.position_validation.product` -> `<product>`
 
 ---

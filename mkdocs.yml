@@ -17,9 +17,17 @@ plugins:
 
 nav:
   - Home: index.md
+  - Architecture: ARCHITECTURE.md
+  - Config Reference: config_reference.md
   - Guides:
       - Quick Start: guides/quickstart.md
       - PCBA1 YOLO Pipeline: guides/pcba1_pipeline.md
+      - Inference, Retraining and Deployment Loop: SEAMLESS_WORKFLOW.md
+      - Position Retraining and Deployment: POSITION_RETRAINING_DEPLOYMENT.md
+      - Autonomous Training: AUTONOMOUS_TRAINING.md
+      - Package Overview: package_overview.md
+      - Contributing: CONTRIBUTING.md
+      - Code Quality Checks: CODE_QUALITY_CHECKS.md
   - API Reference:
       - Pipeline: api/pipeline.md
       - Tasks: api/tasks.md

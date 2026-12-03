@@ -36,6 +36,7 @@ src/picture_tool/
 ├── runtime_pair_deployment.py   # ONNX＋PT 成對等價證明與發布
 ├── portable_training_package.py # 匯入推論站匯出的補訓包
 ├── pending_annotations.py   # 待補標工作項與全有或全無的晉升
+├── annotate.py              # python -m picture_tool.annotate <request.json>：替推論端「新模型」頁開 LabelImg（bat 的 --label）
 ├── operator_job.py          # 工作狀態 status.json、站點訓練鎖、心跳
 ├── operator_acceptance.py   # 讀取部署後的驗收摘要（唯讀）
 ├── dataset_manifest_lock.py # 跨行程鎖
@@ -48,7 +49,7 @@ src/picture_tool/
 
 ## CLI 入口
 
-安裝 `pip install -e .` 之後可用。現場的 conda 環境可能沒有安裝 `typer`，此時兩個 Typer 指令無法執行，請改用 bat 啟動器（見 ARCHITECTURE §2）。
+安裝 `pip install -e .` 之後可用。現場使用固定的 conda 環境 `yolo_train_py311`（依 `requirements/requirements.txt` 鎖定，已含 `typer`），由 bat 啟動器（`open_operator_training.bat`、`run_autotrain.bat`）選用，見 ARCHITECTURE §2。
 
 | 指令 | 說明 |
 |---|---|

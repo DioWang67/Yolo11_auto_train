@@ -1,7 +1,7 @@
 # 自動訓練 Phase 1 — 接手紀錄（2026-09-10）
 
 這份是**接手用**的工作紀錄，不是操作手冊。要知道這套東西怎麼用，看
-[`AUTONOMOUS_TRAINING.md`](AUTONOMOUS_TRAINING.md)；要知道**做到哪、下一步做什麼、
+[`AUTONOMOUS_TRAINING.md`](../AUTONOMOUS_TRAINING.md)；要知道**做到哪、下一步做什麼、
 有哪些坑**，看這裡。
 
 ---

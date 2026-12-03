@@ -8,7 +8,7 @@ General-purpose image augmentor (no YOLO labels). Uses Albumentations + `ThreadP
 from picture_tool.augment import ImageAugmentor
 
 aug = ImageAugmentor(config_path="configs/augment.yaml")
-aug.augment_images()
+aug.process_dataset()
 ```
 
 ### Constructor
@@ -25,7 +25,7 @@ ImageAugmentor(config_path: str | None = None)
 
 | Method | Description |
 |--------|-------------|
-| `augment_images()` | Run augmentation on all images in `input.image_dir`, write results to `output.image_dir`. |
+| `process_dataset()` | Run augmentation on all images in `input.image_dir`, write results to `output.image_dir`. |
 
 ### Config Structure
 
@@ -65,21 +65,21 @@ YOLO-label-aware augmentor. Augments image + bounding box labels together, prese
 ```python
 from picture_tool.augment import YoloDataAugmentor
 
-aug = DataAugmentor(config_path="configs/yolo_augment.yaml")
-aug.augment_dataset()
+aug = YoloDataAugmentor(config_path="configs/yolo_augment.yaml")
+aug.process_dataset()
 ```
 
 ### Constructor
 
 ```python
-DataAugmentor(config_path: str | None = None)
+DataAugmentor(config_path: str | None = None)  # exported as YoloDataAugmentor
 ```
 
 ### Key Methods
 
 | Method | Description |
 |--------|-------------|
-| `augment_dataset()` | Augment image-label pairs from `input.image_dir` / `input.label_dir`, write to `output.*`. |
+| `process_dataset()` | Augment image-label pairs from `input.image_dir` / `input.label_dir`, write to `output.*`. |
 
 ### Config Structure
 

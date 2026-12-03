@@ -6,23 +6,26 @@ This project uses `pip-tools` for reproducible dependency management.
 
 ## 📁 Dependency Files
 
-- **`requirements.in`** - Core production dependencies (input)
-- **`requirements.txt`** - Locked production dependencies (generated)
-- **`requirements-dev.in`** - Development dependencies (input)
-- **`requirements-dev.txt`** - Locked development dependencies (generated)
+All dependency files live in `requirements/`:
+
+- **`requirements/requirements.in`** - Core production dependencies (input)
+- **`requirements/requirements.txt`** - Locked production dependencies (generated)
+- **`requirements/requirements-dev.in`** - Development dependencies (input)
+- **`requirements/requirements-dev.txt`** - Locked development dependencies (generated)
+- **`requirements/requirements-quality.txt`** - Quality-tool pins used by CI
 
 ## 🚀 Installation
 
 ### For Production
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements/requirements.txt
 ```
 
 ### For Development
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements/requirements-dev.txt
 ```
 
 This installs both production and development dependencies.
@@ -37,18 +40,18 @@ pip install -e ".[gui]"
 
 ### Adding a New Dependency
 
-1. Add to `requirements.in` (production) or `requirements-dev.in` (development)
+1. Add to `requirements/requirements.in` (production) or `requirements/requirements-dev.in` (development)
 2. Recompile lock files:
 
 ```bash
-pip-compile requirements.in
-pip-compile requirements-dev.in
+pip-compile requirements/requirements.in
+pip-compile requirements/requirements-dev.in
 ```
 
 3. Install updated dependencies:
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements/requirements-dev.txt
 ```
 
 ### Upgrading Dependencies
@@ -56,14 +59,14 @@ pip install -r requirements-dev.txt
 To upgrade all dependencies:
 
 ```bash
-pip-compile --upgrade requirements.in
-pip-compile --upgrade requirements-dev.in
+pip-compile --upgrade requirements/requirements.in
+pip-compile --upgrade requirements/requirements-dev.in
 ```
 
 To upgrade a specific package:
 
 ```bash
-pip-compile --upgrade-package ultralytics requirements.in
+pip-compile --upgrade-package ultralytics requirements/requirements.in
 ```
 
 ## 📊 Dependency Groups
@@ -94,7 +97,7 @@ keeps the bot from proposing pieces of it.
 ### Optional
 - **GUI**: PyQt5 (install with `.[gui]`)
 - **HTTP serve** (`picture_tool.serve`): fastapi, uvicorn, python-multipart
-  (install with `.[serve]`; `requirements-dev.in` includes it for the tests)
+  (install with `.[serve]`; `requirements/requirements-dev.in` includes it for the tests)
 
 ## 🛡️ Best Practices
 
@@ -109,14 +112,14 @@ keeps the bot from proposing pieces of it.
 ### Dependency Conflicts
 
 ```bash
-pip-compile --resolver=backtracking requirements.in
+pip-compile --resolver=backtracking requirements/requirements.in
 ```
 
 ### Clean Install
 
 ```bash
-pip uninstall -r requirements.txt -y
-pip install -r requirements.txt
+pip uninstall -r requirements/requirements.txt -y
+pip install -r requirements/requirements.txt
 ```
 
 ### Verify Installation
@@ -133,12 +136,12 @@ pip check
 - name: Install dependencies
   run: |
     python -m pip install --upgrade pip
-    pip install -r requirements-dev.txt
+    pip install -r requirements/requirements-dev.txt
 ```
 
 ### Docker Example
 
 ```docker
-COPY requirements.txt .
+COPY requirements/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 ```

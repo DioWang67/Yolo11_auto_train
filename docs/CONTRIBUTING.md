@@ -15,7 +15,7 @@ cd Yolo11_auto_train
 ### 2. Install Dependencies
 ```bash
 # Development environment (includes all tools)
-pip install -r requirements-dev.txt
+pip install -r requirements/requirements-dev.txt
 
 # Or install in editable mode
 pip install -e ".[dev,gui]"

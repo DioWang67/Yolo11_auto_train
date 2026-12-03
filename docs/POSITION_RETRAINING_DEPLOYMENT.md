@@ -81,6 +81,8 @@ yolo_training:
 
 若第一個選項未勾選，本次只執行 YOLO 補訓。現場位置檢測已啟用時，
 YOLO-only 工作會在訓練前被阻擋，避免新權重沿用不相容的舊位置基準。
+「新模型」工作（`job_kind: new_model`）不做位置校正，在位置檢測已啟用的站點同樣會在
+訓練前被拒絕（`new_model_preflight_failed`）。
 
 啟用位置補訓時會自動執行：
 
