@@ -7,6 +7,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.6.0] — 2026-12-03
+
+PatchCore／PaDiM 可以在離線工位用預訓練的 resnet18 訓練（權重隨 repo 附上），`train-folder` 可以
+選 backbone 與 layer。以預訓練 backbone 訓練的模型，要 yolo11_inference 2.0.2 以上的工位才載得起來。
+
+用 2026-07-29 影像訓練的 Cable1/A PatchCore，在驗收集上分得出好壞板，但 11-30 之後的正常畫面幾乎
+全被判異常；上線前要用近期多天的影像重新訓練。
+
 ### Added
 - 預訓練的 resnet18 權重隨 repo 附上（`pre_trained/huggingface/hub`，Git LFS；
   `timm/resnet18.a1_in1k`，revision `491b427b`，SHA-256 `80c49dee…`，Apache-2.0，見該資料夾的
