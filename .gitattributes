@@ -1,0 +1,2 @@
+# Pretrained backbone weights carried for offline stations (pre_trained/huggingface).
+*.safetensors filter=lfs diff=lfs merge=lfs -text
