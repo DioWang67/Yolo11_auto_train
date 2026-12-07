@@ -1,4 +1,5 @@
 import json
+import logging
 import pickle
 from pathlib import Path
 from types import SimpleNamespace
@@ -627,3 +628,21 @@ def test_cli_passes_backbone_and_layers(monkeypatch, tmp_path):
         )
     assert seen["layers"] == ("layer2", "layer3")
     assert seen["backbone"] is None and seen["pre_trained"] is True
+
+
+def test_training_is_seeded_from_the_config_by_default(tmp_path):
+    _write_png(tmp_path / "good.png")
+    cfg = anomalib_trainer.parse_anomalib_training_config(
+        {"anomalib_training": {"root": str(tmp_path), "normal_dir": str(tmp_path)}}
+    )
+
+    assert cfg.seed == 42
+
+
+def test_an_unseeded_training_says_so(caplog):
+    # test_anomalib_real_stack proves a seed makes training reproducible; here
+    # the opt-out must not pass silently.
+    with caplog.at_level(logging.WARNING, logger="anomalib-seed-test"):
+        anomalib_trainer._seed_training_randomness(None, logging.getLogger("anomalib-seed-test"))
+
+    assert "seed is None" in caplog.text
