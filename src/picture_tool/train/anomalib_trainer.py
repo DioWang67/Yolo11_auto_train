@@ -93,7 +93,10 @@ class AnomalibTrainingConfig:
         accelerator: Lightning accelerator.
         devices: Lightning devices argument.
         max_epochs: Maximum training epochs.
-        seed: Optional split seed.
+        seed: Seed for the data split and for every random draw in training
+            (PatchCore's coreset start and random projection, an untrained
+            backbone's initialisation). ``None`` leaves training unseeded, so
+            the same images train a different model each run.
         normal_split_ratio: Ratio used when Anomalib needs to split normal data.
         val_split_mode: Validation split mode.
         val_split_ratio: Validation split ratio when splitting from train.
@@ -293,14 +296,16 @@ def train_anomalib(
         ) from exc
 
     cfg = _with_station_input(source_cfg, log)
+    _seed_training_randomness(cfg.seed, log)
     datamodule = _build_datamodule(cfg)
     model = _build_model(cfg)
     trainer_kwargs = _trainer_kwargs(cfg)
     expected_run_dir = _expected_workspace_dir(cfg, model_name=getattr(model, "name", cfg.model))
 
     log.info(
-        "Starting Anomalib training | model=%s dataset=%s root=%s normal=%s output=%s",
+        "Starting Anomalib training | model=%s seed=%s dataset=%s root=%s normal=%s output=%s",
         cfg.model,
+        cfg.seed,
         cfg.name,
         cfg.root,
         cfg.normal_dir,
@@ -319,6 +324,33 @@ def train_anomalib(
     )
     log.info("Anomalib training complete: %s", expected_run_dir)
     return expected_run_dir
+
+
+def _seed_training_randomness(seed: int | None, log: logging.Logger) -> None:
+    """Make the same images train the same model.
+
+    PatchCore's coreset starts from a ``torch.randint`` pick and reduces
+    features with a projection drawn from torch's and numpy's global
+    generators; an untrained backbone is initialised from torch's. Unseeded,
+    two trainings of Cable1/A on identical images (2026-12-07) shifted every
+    score by about 0.14 and moved 13 of 149 verdicts across the 0.5 threshold,
+    so a retrain changed which boards fail. The datamodule's split seed does
+    not reach any of these draws.
+    """
+    if seed is None:
+        log.warning(
+            "Anomalib training seed is None: the same images will train a different model each run"
+        )
+        return
+
+    import random
+
+    import numpy as np
+    import torch
+
+    random.seed(seed)
+    np.random.seed(seed)  # sklearn's sample_without_replacement reads the legacy global state
+    torch.manual_seed(seed)
 
 
 def _with_station_input(cfg: AnomalibTrainingConfig, log: logging.Logger) -> AnomalibTrainingConfig:
