@@ -110,18 +110,30 @@ def run_inbox(
     product: str = typer.Option("", help="Override the configured product."),
     area: str = typer.Option("", help="Override the configured area."),
     config: Optional[str] = typer.Option(None, help="Path to the settings file."),
+    retry_failed: bool = typer.Option(
+        False,
+        "--retry-failed",
+        help=(
+            "Start a fresh cycle over the labels the last cycle left without a "
+            "decision (it failed or was blocked). Fix the cause first."
+        ),
+    ),
 ):
     """Import every labelled batch in the inbox, then train and evaluate.
 
     Also finishes a cycle the machine died under, resuming its training.
     Safe to schedule: with nothing new and nothing interrupted it does
     nothing, and it refuses to start while another run is in progress.
+    A cycle that failed after cutting its dataset is reported on every run
+    (exit 1) until --retry-failed or new labels cover it.
     """
     from picture_tool.autotrain.runner import run as run_unattended
 
     def action():
         service = _service(config, product, area)
-        outcome = run_unattended(service.config, service.paths)
+        outcome = run_unattended(
+            service.config, service.paths, retry_failed=retry_failed
+        )
         _echo_json(outcome.to_dict())
         return outcome
 

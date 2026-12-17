@@ -5,11 +5,14 @@ REM
 REM   run_autotrain.bat                 one run with configs\autonomous_training.yaml
 REM   run_autotrain.bat --config X.yaml one run with another settings file
 REM   run_autotrain.bat --check         only check that the runtime can start
+REM   run_autotrain.bat --retry-failed  after fixing why the last cycle failed,
+REM                                     train its labels again in a new cycle
 REM
 REM Safe to put in Task Scheduler as is: with nothing new it does nothing, and
 REM it refuses to start while another run is still training. It never pauses,
 REM so a scheduled run cannot hang on a prompt. Exit code 0 = all fine,
-REM 1 = a batch was refused or held, or a cycle ended without a result,
+REM 1 = a batch was refused or held, a cycle ended without a result, or an
+REM earlier cycle failed and its labels still wait for --retry-failed,
 REM 2 = autonomous training is disabled in the settings file.
 setlocal EnableExtensions
 set "PROJECT_ROOT=%~dp0"

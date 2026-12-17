@@ -16,6 +16,15 @@ of beginning it over.
 Scheduling stays outside: run it by hand, or from Task Scheduler. With nothing
 new in the inbox and nothing interrupted, a run imports nothing and trains
 nothing.
+
+A cycle that cut a dataset version and then ended without a decision (FAILED,
+or BLOCKED after the dataset step) is not retried on its own: a recorded
+failure usually repeats, and each attempt materialises another full dataset
+version. But its labels must not drop out of sight either, since they are
+now in a version and so no longer count as new. Every run reports such a
+cycle as unresolved, which makes the run not ok, until a person fixes the
+cause and asks for a fresh cycle with ``--retry-failed``, or new labels
+arrive and a new cycle covers them anyway.
 """
 
 from __future__ import annotations
@@ -42,6 +51,7 @@ from picture_tool.autotrain.orchestrator import (
     COMPLETED,
     CYCLE_STATE_FILENAME,
     RUNNING,
+    STEP_DATASET,
     STEP_FAILED,
     CycleError,
     CycleState,
@@ -120,12 +130,16 @@ class RunOutcome:
     held: tuple[str, ...] = ()
     cycles: tuple[CycleOutcome, ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
+    #: Earlier cycles whose labels were versioned but never got a decision.
+    unresolved: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        """No batch was refused or held, and no cycle ended short of a result."""
+        """No batch was refused or held, no cycle ended short of a result, and
+        no earlier cycle left its labels without a decision."""
         return (
             not self.held
+            and not self.unresolved
             and all(batch.accepted for batch in self.batches)
             and all(cycle.status in (COMPLETED, BLOCKED) for cycle in self.cycles)
         )
@@ -138,6 +152,7 @@ class RunOutcome:
             "held": list(self.held),
             "cycles": [cycle.to_dict() for cycle in self.cycles],
             "notes": list(self.notes),
+            "unresolved": list(self.unresolved),
             "ok": self.ok,
             "deployed": False,
         }
@@ -149,8 +164,13 @@ def run(
     *,
     launch: Launcher | None = None,
     now: Callable[[], datetime] | None = None,
+    retry_failed: bool = False,
 ) -> RunOutcome:
     """Import the inbox, then finish or start whatever cycle is due.
+
+    ``retry_failed`` starts a fresh cycle over the labels an unresolved cycle
+    left without a decision; see the module docstring for why that is never
+    automatic.
 
     Only one run at a time: a scheduled run that fires while an earlier one
     is still training would otherwise take that live cycle for an
@@ -161,7 +181,9 @@ def run(
     config.require_enabled()
     try:
         with autotrain_store_lock(paths.root, name="runner", timeout_seconds=0):
-            return _run_locked(config, paths, launch=launch, now=now)
+            return _run_locked(
+                config, paths, launch=launch, now=now, retry_failed=retry_failed
+            )
     except DatasetManifestLockTimeoutError as exc:
         raise AutoTrainError(
             "Another autotrain run is in progress; this one did nothing."
@@ -174,6 +196,7 @@ def _run_locked(
     *,
     launch: Launcher | None,
     now: Callable[[], datetime] | None,
+    retry_failed: bool = False,
 ) -> RunOutcome:
     clock = now or (lambda: datetime.now(timezone.utc))
     service = AutoTrainService(config, paths)
@@ -194,9 +217,19 @@ def _run_locked(
         cycles.append(
             _supervise(config, paths, interrupted, launch=launch, resumed=True)
         )
-    if has_untrained_labels(service):
+    undecided = None if cycles else find_undecided_cycle(paths, config)
+    unresolved: tuple[str, ...] = ()
+    if has_untrained_labels(service) or (undecided and retry_failed):
         cycle_id = clock().strftime("cycle_%Y%m%dT%H%M%SZ")
         cycles.append(_supervise(config, paths, cycle_id, launch=launch))
+    elif undecided:
+        unresolved = (undecided.cycle_id,)
+        notes.append(
+            f"{undecided.cycle_id} ended {undecided.status} after cutting its "
+            f"dataset version, so its labels have no decision yet: "
+            f"{(undecided.detail or '(no detail recorded)').rstrip('.')}. "
+            "Fix the cause, then run again with --retry-failed."
+        )
     elif not cycles and not held:
         notes.append(
             "No cycle run: every verified label is already in a dataset version "
@@ -210,6 +243,7 @@ def _run_locked(
         held=tuple(name for name, _reason in held),
         cycles=tuple(cycles),
         notes=tuple(notes),
+        unresolved=unresolved,
     )
     _write_run_log(paths, outcome, clock())
     return outcome
@@ -328,6 +362,51 @@ def find_interrupted_cycle(paths: AutoTrainPaths, config: AutoTrainConfig) -> st
         ):
             found.append((state.created_at, state.cycle_id))
     return max(found)[1] if found else ""
+
+
+@dataclass(frozen=True)
+class UndecidedCycle:
+    """A settled cycle whose dataset version never got a decision."""
+
+    cycle_id: str
+    status: str
+    detail: str
+
+
+def find_undecided_cycle(
+    paths: AutoTrainPaths, config: AutoTrainConfig
+) -> UndecidedCycle | None:
+    """The station's newest cycle, if it cut a dataset version and then ended
+    FAILED or BLOCKED.
+
+    Only the newest counts: any later cycle cut a version holding every label
+    an older one had, so those labels were judged there.
+    """
+    if not paths.cycles_root.is_dir():
+        return None
+    newest: CycleState | None = None
+    for directory in paths.cycles_root.iterdir():
+        state = _read_state(directory / CYCLE_STATE_FILENAME)
+        if (
+            state is not None
+            and state.product == config.station.product
+            and state.area == config.station.area
+            and (newest is None or state.created_at > newest.created_at)
+        ):
+            newest = state
+    if newest is None or newest.status not in (STEP_FAILED, BLOCKED):
+        return None
+    if newest.steps.get(STEP_DATASET, {}).get("status") != COMPLETED:
+        return None
+    detail = next(
+        (
+            str(step["detail"])
+            for step in newest.steps.values()
+            if step.get("status") in (STEP_FAILED, BLOCKED) and step.get("detail")
+        ),
+        "",
+    )
+    return UndecidedCycle(newest.cycle_id, newest.status, detail)
 
 
 def _supervise(
@@ -459,6 +538,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", default=None, help="Path to the settings file.")
     parser.add_argument("--cycle-worker", default="", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help=(
+            "Start a fresh cycle over the labels the last cycle left without "
+            "a decision (it failed or was blocked). Fix the cause first."
+        ),
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     config = AutoTrainConfig.load(args.config)
@@ -472,7 +559,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     try:
-        outcome = run(config, AutoTrainPaths.discover())
+        outcome = run(
+            config, AutoTrainPaths.discover(), retry_failed=args.retry_failed
+        )
     except AutoTrainError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2 if not config.enabled else 1
