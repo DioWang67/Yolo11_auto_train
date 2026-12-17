@@ -9,6 +9,7 @@ state left behind is what gets checked.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ import yaml
 from picture_tool.autotrain import AutoTrainError
 from picture_tool.autotrain.config import AutoTrainConfig
 from picture_tool.autotrain.orchestrator import (
+    BLOCKED,
     COMPLETED,
     STEP_FAILED,
     CycleError,
@@ -347,3 +349,110 @@ def test_the_module_entry_point_refuses_while_disabled(tmp_path, capsys):
     )
 
     assert main(["--config", str(settings)]) == 2
+
+
+# -- a cycle that cut a dataset version and then ended without a decision -------
+#
+# Its labels sit in a dataset version, so "labels no version covers yet" no
+# longer counts them. Before 2026-12-16 every later run therefore said
+# "No cycle run" and exited 0, and those labels were never judged (found by a
+# real run whose augmentation step failed).
+
+
+def _at(minute: int):
+    return lambda: datetime(2026, 12, 16, 8, minute, tzinfo=timezone.utc)
+
+
+def test_the_run_after_a_recorded_failure_says_so_instead_of_nothing_to_do(
+    paths, champion, tmp_path
+):
+    config = _config(tmp_path)
+    _drop_batch(paths)
+    first = run(config, paths, launch=_launcher(config, paths, champion, _Breaks()), now=_at(0))
+    (failed,) = first.cycles
+
+    second = run(config, paths, launch=_launcher(config, paths, champion), now=_at(1))
+
+    assert second.cycles == ()
+    assert second.unresolved == (failed.cycle_id,)
+    assert not second.ok
+    assert not any("No cycle run" in note for note in second.notes)
+    (note,) = second.notes
+    assert failed.cycle_id in note and "--retry-failed" in note
+    assert "a genuine, recorded failure" in note
+    assert second.to_dict()["unresolved"] == [failed.cycle_id]
+
+
+def test_retry_failed_trains_the_same_labels_in_a_fresh_cycle(paths, champion, tmp_path):
+    config = _config(tmp_path)
+    _drop_batch(paths)
+    first = run(config, paths, launch=_launcher(config, paths, champion, _Breaks()), now=_at(0))
+
+    second = run(
+        config,
+        paths,
+        launch=_launcher(config, paths, champion, _Trains()),
+        now=_at(1),
+        retry_failed=True,
+    )
+
+    (cycle,) = second.cycles
+    assert cycle.cycle_id != first.cycles[0].cycle_id
+    assert cycle.status == COMPLETED and cycle.decision == PROMOTION_CANDIDATE
+    assert second.unresolved == () and second.ok
+    # Settled now: the run after that has nothing left to do.
+    third = run(config, paths, launch=_launcher(config, paths, champion), now=_at(2))
+    assert third.cycles == () and third.unresolved == () and third.ok
+
+
+def test_retry_failed_with_nothing_failed_runs_nothing(paths, champion, tmp_path):
+    outcome = run(
+        _config(tmp_path), paths, launch=_launcher(None, paths, champion), retry_failed=True
+    )
+
+    assert outcome.cycles == () and outcome.unresolved == () and outcome.ok
+
+
+def test_a_new_batch_after_a_failure_trains_without_being_asked(paths, champion, tmp_path):
+    config = _config(tmp_path)
+    _drop_batch(paths)
+    run(config, paths, launch=_launcher(config, paths, champion, _Breaks()), now=_at(0))
+    _drop_batch(paths, name="batch2")
+
+    second = run(config, paths, launch=_launcher(config, paths, champion, _Trains()), now=_at(1))
+
+    (cycle,) = second.cycles
+    assert cycle.status == COMPLETED
+    assert second.unresolved == () and second.ok
+
+
+def test_a_cycle_blocked_after_cutting_its_dataset_is_reported_too(
+    paths, champion, tmp_path
+):
+    """The champion vanished between import and training: BLOCKED, never resumed."""
+    config = _config(tmp_path)
+    _drop_batch(paths)
+    manifest = champion / "deployment_manifest.yaml"
+    saved = manifest.read_text(encoding="utf-8")
+    deliver = _launcher(config, paths, champion, _Trains())
+
+    def champion_gone_at_training(command, cwd, log_path, extra_env):
+        # config.yaml stays: its class_names still let the dataset be cut,
+        # but without the manifest there is no champion to train from.
+        manifest.unlink()
+        try:
+            return deliver(command, cwd, log_path, extra_env)
+        finally:
+            manifest.write_text(saved, encoding="utf-8")
+
+    first = run(config, paths, launch=champion_gone_at_training, now=_at(0))
+    (blocked,) = first.cycles
+    assert blocked.status == BLOCKED
+    state = json.loads((paths.cycles_root / blocked.cycle_id / "cycle.json").read_text())
+    assert state["steps"]["dataset"]["status"] == COMPLETED
+    assert state["steps"]["train"]["status"] == BLOCKED
+
+    second = run(config, paths, launch=_launcher(config, paths, champion), now=_at(1))
+
+    assert second.unresolved == (blocked.cycle_id,)
+    assert not second.ok

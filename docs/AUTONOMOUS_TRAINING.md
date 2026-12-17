@@ -86,12 +86,17 @@ run_autotrain.bat
 | 資料夾還在複製中（`settle_seconds` 內有變動） | 這次跳過，下次再處理 |
 | 訓練途中程序當掉（這台 CPU 會隨機 segfault） | 自動重跑同一個 cycle，**從中斷的 epoch 接著訓練**，最多 `max_attempts` 次 |
 | 重試用完仍當掉 | 回報 `GAVE_UP`；下次 `run` 會先把它接著跑完 |
-| inbox 沒有新東西，也沒有中斷的 cycle | 什麼都不做（適合排程） |
+| cycle 切好資料集後**失敗**（程式記下的錯誤，不是當掉），或卡住（`BLOCKED`） | **不會自動重試**：記下的錯誤通常會重複，而且每次重試都會多複製一份完整的資料集版本。之後每次 `run` 都在 `unresolved` 列出這個 cycle 和原因，離開碼 `1`。修好原因後執行 `run_autotrain.bat --retry-failed`，用同一批標註開新的 cycle；或放進新的一批，新的 cycle 會連同這批一起訓練 |
+| inbox 沒有新東西、沒有中斷的 cycle，最新的 cycle 也有決策 | 什麼都不做（適合排程） |
 | 上一次 `run` 還在訓練 | 這次立刻拒絕，不會兩個一起跑 |
 
 每次 `run` 的結果寫在 `data\.autotrain\runs\run_<時間>.json`，每次嘗試的完整輸出在
 `data\.autotrain\cycles\<cycle_id>\run_attempt_<n>.log`。離開碼：全部正常 `0`；
-有批次被拒、被擱置或 cycle 沒有得到結果 `1`；功能未啟用 `2`。
+有批次被拒、被擱置、cycle 沒有得到結果，或有 `unresolved` 的 cycle `1`；功能未啟用 `2`。
+排程時請看離開碼：`1` 代表有事要人處理。
+
+2026-12-16 以前，cycle 切好資料集後失敗，下一次 `run` 會說「沒有要訓練的」並以 `0` 結束，
+那批標註從此不會被訓練，排程也看不出異常。
 
 **排程**：工作排程器的「動作」直接指向 `run_autotrain.bat`（它不會停下來等按鍵，
 排程不會卡住）。例如每天晚上八點：

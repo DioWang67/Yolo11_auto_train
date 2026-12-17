@@ -7,6 +7,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- YOLO 資料擴增遇到貼著影像邊緣的框，不再讓整個步驟失敗。標註只寫到小數 6 位，貼邊的框換算後會超出
+  影像一點點（`cx 0.045312, w 0.090625` → `x_min -0.0000005`），albumentations 一律拒絕，整個
+  `yolo_augmentation` 跟著失敗，訓練也就停了。操作員補訓和 autotrain 走的是同一個步驟。現在超出 0.001
+  以內（640 px 下約 0.6 px）視為四捨五入，裁回邊緣，而且只重算超出的那一軸；超出更多仍然停止，錯誤
+  訊息會寫明是哪個標註檔的第幾行。2026-12-16 在 autotrain 沙盒用公開資料集 african-wildlife 實際觸發。
+  唯讀掃描本機 10,824 個真實標註檔，有 3 個框超出約 1e-6，全部在 golden v1（只用來評分，不做擴增），
+  所以目前的補訓資料不會踩到，屬於潛在問題。
+- autotrain：cycle 切好資料集版本後失敗（或卡在 `BLOCKED`），之後每次 `run` 都回報「沒有要訓練的」並以 0
+  結束，那批標註從此不會被訓練，排程也看不出異常。現在每次 `run` 都會在 `unresolved` 列出這個 cycle 和
+  原因，並以 1 結束。修好原因後，用 `run_autotrain.bat --retry-failed`（`picture-tool-autotrain run
+  --retry-failed` 亦可）以同一批標註開新的 cycle。不會自動重試：失敗的候選在 registry 是終態，而且
+  每次重試都會多複製一份完整的資料集版本。
+- 驗證（上面兩項，2026-12-16／17）：`yolo_train_py311`（Python 3.11.17、ultralytics 8.3.253、
+  albumentations 2.0.8）；pytest 1810 passed、4 skipped，另排除 `test_shipped_default_config_is_disabled_and_valid`，
+  因為本機設定刻意 `enabled: true`；ruff、`lint_ratchet.py`（171，未超過基準線）、mypy 通過。以
+  `run_autotrain.bat` 在沙盒實跑：
+  - 公開資料集 african-wildlife：第 1 輪 400 張正確標註 → PROMOTION_CANDIDATE（golden mAP50 0.288 → 0.861）；
+    第 2 輪 300 張故意把 buffalo/rhino 標反，修正前在資料擴增失敗，之後 `run` 回報 `unresolved` 並以 1
+    結束，`--retry-failed` 後完成 → REJECTED（golden mAP50 0.861 → 0.778，漏檢 +19），下一次 `run` 以 0 結束。
+  - Cable1/A 複本（現役 v1.0.6、07-27 交接的 46 張、golden v1、出貨設定 10 epochs／640／20 倍擴增）：
+    1305 秒跑完、未當機 → REJECTED，只被 golden 擋下（漏檢 57 → 62、mAP50 −0.012；hard_case 的 Red recall
+    −13、Orange +11）。新模型重學的是現役模型自己的訓練資料，只是移動 Red/Orange 的分界，與 10-07
+    在舊環境的結果同一模式。
+
 ---
 
 ## [0.6.1] — 2026-12-07
