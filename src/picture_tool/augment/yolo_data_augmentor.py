@@ -1,7 +1,7 @@
 import cv2
 
 import os
-from typing import Any, List, Optional, TYPE_CHECKING
+from typing import Any, List, Optional, Sequence, TYPE_CHECKING
 A: Any = None
 if os.environ.get("PYTEST_IS_RUNNING") != "1":
     try:
@@ -31,6 +31,74 @@ else:
 class AugmentationError(Exception):
     """Domain error representing a failure during the data augmentation process."""
     pass
+
+
+#: How far past the image edge a label box may reach and still count as
+#: rounding. Labels carry six decimals, so a box drawn flush with an edge can
+#: land ~1e-6 outside the image (cx 0.045312, w 0.090625 gives x_min -5e-7),
+#: and albumentations refuses any corner outside [0, 1], which failed the
+#: whole augmentation step. 1e-3 is 0.64 px at 640: room for writers with
+#: fewer decimals, yet a box that really runs off the image still stops the
+#: run instead of being quietly cut to fit.
+EDGE_ROUNDING_TOLERANCE = 1e-3
+
+
+def _clip_axis(center: float, size: float) -> tuple[float, float]:
+    low, high = center - size / 2, center + size / 2
+    if low >= 0.0 and high <= 1.0:
+        return center, size
+    low, high = max(low, 0.0), min(high, 1.0)
+    return (low + high) / 2, high - low
+
+
+def clip_edge_rounding(
+    box: Sequence[float], tolerance: float = EDGE_ROUNDING_TOLERANCE
+) -> list[float]:
+    """Pull a YOLO box that rounding pushed past the image edge back inside.
+
+    A box already inside the image comes back unchanged, and only an axis
+    that overflowed is re-derived. Raises ``ValueError`` when a corner lies
+    further out than ``tolerance``: that is a labelling error, not rounding.
+    """
+    x_center, y_center, width, height = (float(value) for value in box)
+    overflow = max(
+        width / 2 - x_center,
+        height / 2 - y_center,
+        x_center + width / 2 - 1.0,
+        y_center + height / 2 - 1.0,
+    )
+    if overflow > tolerance:
+        raise ValueError(
+            f"box reaches {overflow:.6f} past the image edge "
+            f"(rounding tolerance {tolerance:g})"
+        )
+    x_center, width = _clip_axis(x_center, width)
+    y_center, height = _clip_axis(y_center, height)
+    return [x_center, y_center, width, height]
+
+
+def read_yolo_boxes(
+    label_lines: Sequence[str], source: Path | str
+) -> tuple[list[list[float]], list[int]]:
+    """Boxes and class ids from YOLO label lines, with edge rounding clipped.
+
+    Lines with fewer than five fields are skipped, as before. A box that runs
+    off the image beyond rounding raises ``AugmentationError`` naming the
+    file and line, so whoever fixes the label knows where to look.
+    """
+    bboxes: list[list[float]] = []
+    class_labels: list[int] = []
+    for number, line in enumerate(label_lines, start=1):
+        fields = line.split()
+        if len(fields) < 5:
+            continue
+        cls, x_center, y_center, width, height = map(float, fields[:5])
+        try:
+            bboxes.append(clip_edge_rounding([x_center, y_center, width, height]))
+        except ValueError as exc:
+            raise AugmentationError(f"{source} line {number}: {exc}") from exc
+        class_labels.append(int(cls))
+    return bboxes, class_labels
 
 
 class DataAugmentor:
@@ -301,22 +369,14 @@ class DataAugmentor:
             )
             try:
                 with open(label_path, "r", encoding="utf-8") as f:
-                    annotations = [
-                        line.strip().split() for line in f.readlines() if line.strip()
-                    ]
+                    label_lines = f.read().splitlines()
             except (FileNotFoundError, OSError) as e:
                 self.logger.error(f"讀取標註案失敗 {label_path}: {e}")
                 raise AugmentationError(f"Failed to read label {label_path}") from e
-            if not annotations:
+            if not any(line.strip() for line in label_lines):
                 self.logger.warning(f"標註檔案為空: {label_path}")
                 return
-            bboxes = []
-            class_labels = []
-            for ann in annotations:
-                if len(ann) >= 5:
-                    cls, x_center, y_center, width, height = map(float, ann[:5])
-                    bboxes.append([x_center, y_center, width, height])
-                    class_labels.append(int(cls))
+            bboxes, class_labels = read_yolo_boxes(label_lines, label_path)
             if not bboxes:
                 self.logger.warning(f"沒有有效的標註: {label_path}")
                 return
