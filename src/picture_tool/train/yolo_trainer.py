@@ -143,7 +143,12 @@ def _parse_yolo_config(config: dict) -> dict:
         "batch": int(ycfg.get("batch", 8)),
         "device": str(ycfg.get("device", "cpu")),
         "workers": int(ycfg.get("workers", 0)),
-        "project": str(ycfg.get("project", DEFAULT_RUNS_DIR / "detect")),
+        # Absolute, like dataset_dir: ultralytics 8.3.2xx nests a relative
+        # multi-part project under RUNS_DIR/<task>/ (cfg.get_save_dir), so
+        # "runs/Cable1/A" trained into runs/detect/runs/Cable1/A while
+        # evaluation, deploy and retry searched runs/Cable1/A and found the
+        # previous run there instead.
+        "project": str(Path(ycfg.get("project", DEFAULT_RUNS_DIR / "detect")).resolve()),
         "name": str(ycfg.get("name", "train")),
         "optimizer": str(ycfg.get("optimizer", "auto")),
         "lr0": float(ycfg.get("lr0", 0.01)),

@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- YOLO 訓練存放結果的位置，和評估、部署、重試去找的位置又一致了。2026-10-19 起鎖定的 ultralytics 8.3.253
+  會把「多層的相對專案路徑」當成巢狀專案（`cfg.get_save_dir`），所以設定為 `runs/<產品>/<區域>` 的訓練，
+  實際寫到 `runs/detect/runs/<產品>/<區域>/train`。評估卻照舊到 `runs/<產品>/<區域>/train*` 找最新的權重：
+  新產品因此在評估時失敗（「Could not detect any existing model weights」），而**已有舊訓練紀錄的站別會拿到
+  舊的權重**——唯讀重現顯示，在這台機器上做 Cable1/A 的模型補訓，評估會選到
+  `runs/Cable1/A/train10/weights/best.onnx`（2026-07-27，也就是現役 v1.0.6），並把它當成新模型部署，
+  不會有任何錯誤。10-19 之後這台機器沒有實際補訓過，所以還沒有發生。現在交給 ultralytics 的專案路徑一律先轉成
+  絕對路徑（和 `dataset_dir` 一樣），訓練會寫回 `runs/<產品>/<區域>/trainN`。2026-12-17 用「新模型」流程在沙盒
+  導入新產品時發現。
+- 驗證（2026-12-17，分支 `fix/train-project-absolute`，commit NOT RECORDED）：新測試
+  `tests/test_yolo_train_project_path.py` 3 個（用真的 `ultralytics.cfg.get_save_dir`，修正前 3 個都失敗，其中一個
+  重現「評估選到舊的 train10」）；pytest 1811 passed、6 skipped（排除 1 項：本機設定為啟用）；ruff、
+  `lint_ratchet.py`（171）、mypy 通過；CI run ID NOT RECORDED。沙盒（兩個 repo 的 main worktree，
+  `yolo_train_py311`、ultralytics 8.3.253）以「新模型」的服務流程導入新產品 DemoPCB/A（PCBA1/B 的 31 張原圖，
+  標註由現有 PCBA1/B 模型預標並人工看圖確認）：修正前 50 epochs 訓練完在評估失敗；修正後 20 epochs →
+  評估用的是 `runs/DemoPCB/A/train` → 關卡通過（mAP50 0.995）→ 部署 v1.0.0，manifest 的訓練權重雜湊等於本次
+  `best.pt`；工位判定流程重播：2 張未參與訓練的實拍 PASS，2 張合成缺件（拿掉 J2-1）DETECTION_FAIL
+  `missing=J2-1`；站上產品選單出現 DemoPCB。
+
 ---
 
 ## [0.6.2] — 2026-12-17
