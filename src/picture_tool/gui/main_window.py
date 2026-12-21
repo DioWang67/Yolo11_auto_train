@@ -286,13 +286,17 @@ class MainWindow(QMainWindow):
         """Run operator handoffs without showing the orchestration window."""
         self._background_mode = bool(enabled)
 
-    def _request_background_exit(self) -> None:
-        """End a hidden worker process after its operator job becomes terminal."""
+    def _request_background_exit(self, exit_code: int = 0) -> None:
+        """End a hidden worker process after its operator job becomes terminal.
+
+        A non-zero ``exit_code`` reaches the launcher, which then makes sure
+        the job does not stay queued (``open_operator_training.bat``).
+        """
         if not self._background_mode:
             return
         application = QtCore.QCoreApplication.instance()
         if application is not None:
-            QtCore.QTimer.singleShot(0, application.quit)
+            QtCore.QTimer.singleShot(0, lambda: application.exit(exit_code))
 
     def _build_ui(self) -> None:
         """建立左右分欄佈局"""
@@ -759,21 +763,45 @@ class MainWindow(QMainWindow):
                 raise OperatorHandoffError("Training was not started.")
         except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:
             operator_message = _operator_error_message(str(exc))
+            error_state = _operator_error_state(str(exc))
             if handoff is not None:
                 self._publish_operator_status(
-                    state=_operator_error_state(str(exc)),
+                    state=error_state,
                     message=operator_message.splitlines()[0],
                     error=operator_message,
                 )
+            else:
+                self._fail_unloadable_handoff(handoff_path, operator_message)
             self._release_operator_training_lock()
             self._stop_operator_job_heartbeat()
             self._operator_handoff_target = None
             self._operator_handoff = None
             if self._background_mode:
                 self.log_message(f"[ERROR] {operator_message}")
-                self._request_background_exit()
+                # waiting_feedback is an expected outcome (not enough data yet).
+                self._request_background_exit(exit_code=0 if error_state == "waiting_feedback" else 1)
             else:
                 QMessageBox.critical(self, "無法接收訓練資料", operator_message)
+
+    def _fail_unloadable_handoff(self, handoff_path: str | Path, operator_message: str) -> None:
+        """Record on the job why its handoff could not be loaded.
+
+        Nothing else writes the job's status before the handoff loads, so the
+        inference GUI showed such a job as queued (等待處理) for good.
+        """
+        from picture_tool.operator_job import OperatorJobError, fail_unloadable_job
+
+        try:
+            written = fail_unloadable_job(
+                Path(handoff_path),
+                message="無法讀取這個訓練工作，未開始訓練",
+                error=operator_message,
+            )
+        except OperatorJobError as exc:
+            self.log_message(f"[ERROR] Unable to mark the operator job failed: {exc}")
+            return
+        if written is None:
+            self.log_message(f"[WARNING] Operator job status left unchanged for {handoff_path}")
 
     def _publish_operator_status(self, *, state: str, message: str, **values) -> None:
         """Publish the current operator job state without masking pipeline errors."""
