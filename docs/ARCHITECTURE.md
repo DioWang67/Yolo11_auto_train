@@ -55,7 +55,7 @@ graph LR
 |---|---|---|---|
 | **`workspace.yaml`**：跨專案路徑 | 雙方各自解析 | `workspace_paths.py` | `core/workspace.py` |
 | **操作員交接**：`data/.operator_handoff/jobs/<job_id>/handoff.json`（schema 1–6）；`new_model` 工作（`job_kind`，需 schema 6）放在 `data/new_models/<job_id>/.operator_handoff/jobs/<job_id>/` | 推論寫，訓練讀 | `gui/operator_handoff.py` | `tools/export_review_dataset.py::export_operator_handoff`；新模型：`core/services/new_model_job.py` |
-| **工作狀態**：同目錄的 `status.json`；部署完成時另記 `deployed_version`、`deployed_weight_sha256`（只在站點 `deployment_manifest.yaml` 的 `training_job_id` 就是這筆工作時） | 推論建立工作時寫初始狀態；訓練行程接手後是唯一寫入者 | `operator_job.py`（`deployed_model_record`） | `app/gui/model_update_status_dialog.py` 讀取 |
+| **工作狀態**：同目錄的 `status.json`；部署完成時另記 `deployed_version`、`deployed_weight_sha256`（只在站點 `deployment_manifest.yaml` 的 `training_job_id` 就是這筆工作時） | 推論建立工作時寫初始狀態；之後只有訓練端寫入（訓練行程，或接手前就停下時的啟動器，見 §6 的狀態說明） | `operator_job.py`（`deployed_model_record`） | `app/gui/model_update_status_dialog.py` 讀取 |
 | **取消請求**：同目錄的 `control.json` | 推論寫，訓練讀 | `operator_job.refresh_operator_job_lease` | `tools/operator_job_control.py` |
 | **啟動訓練**：`open_operator_training.bat <handoff> --background`；`--open` 開工具；`--label <request.json>` 替「新模型」頁開 LabelImg | 推論啟動訓練端行程 | `gui/app.py`、`annotate.py` | `app/gui/training_launcher.py` |
 | **可攜補訓包**（zip，換一台電腦補訓用） | 推論匯出，訓練匯入 | `portable_training_package.py` | `tools/portable_training_package.py` |
@@ -270,6 +270,12 @@ sequenceDiagram
 
 **`status.json` 的狀態**：`queued` → `waiting_annotation` → `preparing_dataset` → `training` → `evaluating` → `deploying` → `deployed`。
 另有 `cancelling`、`cancelled`、`waiting_feedback`（資料不足）、`failed`。
+`queued` 的工作還沒有記錄任何訓練行程，推論端無從檢查它是否還活著，所以訓練端在接手前停下時，要自己把工作改成
+`failed`（`operator_job.fail_unloadable_job`，只認 `.operator_handoff/jobs/<id>/` 底下、記錄同一個 job 的
+`status.json`，只取代 `queued`／`failed`／`cancelled`／`waiting_feedback`）：交接檔讀不進來時由訓練視窗寫入原因並以
+結束碼 1 結束；啟動器的環境檢查失敗，或訓練視窗以非 0 結束且工作仍是 `queued` 時，由 `open_operator_training.bat`
+呼叫 `python -m picture_tool.operator_job fail-unloadable <handoff> --reason runtime-check|window-exit`。Python 本身找不到、
+或載入不了 `picture_tool` 時仍無法標記。
 標成 `deployed` 時另記 `deployed_version`、`deployed_weight_sha256`（`operator_job.deployed_model_record`，只在站點 manifest 的 `training_job_id` 是這筆工作時），推論端據此判斷「這筆」工作的模型是不是產線正在用的那一份。部署不等於上線：產品有生效中的檢測發版時，要在推論端啟用候選發版後才會切換。
 心跳每 5 秒一次，逾時判定為 45 秒；站點鎖是否過期，依 PID＋行程建立時間判斷，遠端主機則用 10 分鐘的 lease。
 

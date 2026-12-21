@@ -88,6 +88,68 @@ def update_job_status(
         raise OperatorJobError(f"Unable to update operator job status: {exc}") from exc
 
 
+#: States in which no training process owns the job: still waiting for a worker
+#: to take it, or finished without a result worth keeping. Every other state
+#: records a training process, which the inference GUI checks for liveness.
+_UNOWNED_JOB_STATES = frozenset({"queued", "failed", "cancelled", "waiting_feedback"})
+
+
+def fail_unloadable_job(
+    handoff_path: Path,
+    *,
+    message: str,
+    error: str,
+    only_if_queued: bool = False,
+) -> Path | None:
+    """Mark a job failed when its worker cannot even load the handoff.
+
+    The inference GUI writes the job's status as ``queued`` and nothing else
+    touches it until a worker has loaded the handoff. A worker that stopped
+    before that point left it ``queued`` for good: the inference side checks
+    the liveness of the training process a status names, and a queued job
+    names none.
+
+    The handoff path comes from the command line and the handoff itself is
+    untrusted here, so the status file is located from the folder layout
+    alone (``.operator_handoff/jobs/<job_id>/``) and must already exist and
+    name the same job.
+
+    Args:
+        handoff_path: The ``handoff.json`` the worker was started with.
+        message: Short reason shown in the job list.
+        error: Full reason.
+        only_if_queued: Write only while no worker has recorded anything yet,
+            so a generic fallback cannot replace a reason already recorded.
+
+    Returns:
+        The status path written, or ``None`` when the job's status file cannot
+        be located safely or its state is not one this may replace.
+
+    Raises:
+        OperatorJobError: If the status file is found but cannot be written.
+    """
+    path = Path(handoff_path).expanduser().resolve()
+    job_dir = path.parent
+    if (
+        path.name != "handoff.json"
+        or job_dir.parent.name != "jobs"
+        or job_dir.parent.parent.name != ".operator_handoff"
+    ):
+        return None
+    status_path = job_dir / "status.json"
+    status = _read_json_mapping(status_path)
+    if not status:
+        return None
+    recorded_job_id = str(status.get("job_id") or "").strip()
+    if recorded_job_id and recorded_job_id != job_dir.name:
+        return None
+    allowed = {"queued"} if only_if_queued else _UNOWNED_JOB_STATES
+    if str(status.get("state") or "") not in allowed:
+        return None
+    update_job_status(status_path, state="failed", message=message, error=error)
+    return status_path
+
+
 def acquire_target_training_lock(
     data_root: Path,
     *,
@@ -462,3 +524,61 @@ def _is_plain_name(value: str) -> bool:
     """Reject anything that could step outside the models directory."""
     text = str(value or "")
     return bool(text) and text not in {".", ".."} and "/" not in text and "\\" not in text
+
+
+#: Why the launcher stopped before the training window took the job:
+#: (message, error, only_if_queued). Kept here rather than in the batch file,
+#: which cmd.exe parses in the console code page and would garble.
+LAUNCHER_FAILURES: dict[str, tuple[str, str, bool]] = {
+    "runtime-check": (
+        "訓練環境檢查失敗，未開始訓練",
+        "The training launcher's runtime check (picture_tool.doctor --runtime-only) failed. "
+        "Run open_operator_training.bat --check on this PC to see what is missing.",
+        False,
+    ),
+    # Only while still queued: a window that loaded the handoff and failed has
+    # already recorded the precise reason, and exits non-zero too.
+    "window-exit": (
+        "訓練程式啟動失敗，未開始訓練",
+        "The training window exited with an error before it took this job. Its console "
+        "output is in the inference log, or in the job's worker.log for a new-model job.",
+        True,
+    ),
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Command line for the operator launcher (``open_operator_training.bat``).
+
+    ``fail-unloadable`` is called when the launcher stops before the training
+    window can take the job, so the job does not stay queued. Exit code 0 when
+    the status was written, 1 when it was left alone.
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m picture_tool.operator_job")
+    commands = parser.add_subparsers(dest="command", required=True)
+    fail = commands.add_parser("fail-unloadable", help="mark failed a job no worker could take")
+    fail.add_argument("handoff")
+    fail.add_argument("--reason", required=True, choices=sorted(LAUNCHER_FAILURES))
+    args = parser.parse_args(argv)
+    message, error, only_if_queued = LAUNCHER_FAILURES[args.reason]
+    try:
+        written = fail_unloadable_job(
+            Path(args.handoff),
+            message=message,
+            error=error,
+            only_if_queued=only_if_queued,
+        )
+    except OperatorJobError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    if written is None:
+        print(f"Job status left unchanged for {args.handoff}")
+        return 1
+    print(f"Job marked failed: {written}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

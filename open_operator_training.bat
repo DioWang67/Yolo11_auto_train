@@ -12,6 +12,12 @@ if /I "%~1"=="--check" set "CHECK_MODE=1"
 if /I "%~2"=="--background" set "BACKGROUND_ARG=--background"
 rem --label is started windowless by the inference GUI: never pause on it.
 if /I "%~1"=="--label" set "BACKGROUND_ARG=--background"
+rem The job a windowless worker was started for. If this launcher stops before
+rem the training window takes the job, it marks the job failed itself;
+rem otherwise the inference GUI shows it queued forever (nothing else writes
+rem its status before the window loads the handoff).
+set "WORKER_HANDOFF="
+if defined BACKGROUND_ARG if /I not "%~1"=="--label" if /I not "%~1"=="--check" if /I not "%~1"=="--import" if /I not "%~1"=="--open" if not "%~1"=="" set "WORKER_HANDOFF=%~1"
 cd /d "%PROJECT_ROOT%" || (
     echo ERROR: Training project directory was not found: %PROJECT_ROOT%
     if "%CHECK_MODE%"=="0" pause
@@ -47,6 +53,7 @@ if errorlevel 1 (
 if errorlevel 1 (
     echo ERROR: Training runtime environment check failed.
     echo Python: %PYTHON_EXE%
+    if defined WORKER_HANDOFF "%PYTHON_EXE%" -m picture_tool.operator_job fail-unloadable "%WORKER_HANDOFF%" --reason runtime-check
     if "%CHECK_MODE%"=="0" if not defined BACKGROUND_ARG pause
     exit /b 1
 )
@@ -76,8 +83,12 @@ if /I "%~1"=="--import" (
 ) else (
     "%PYTHON_EXE%" -m picture_tool.gui.app --handoff "%~1" %BACKGROUND_ARG%
 )
-if errorlevel 1 (
+rem Any non-zero code, not "errorlevel 1": a native crash exits with a negative
+rem NTSTATUS, which "if errorlevel 1" reads as success. Parsed after the block
+rem above has run, so %ERRORLEVEL% is the training window's exit code.
+if not "%ERRORLEVEL%"=="0" (
     echo ERROR: Training center failed to start.
+    if defined WORKER_HANDOFF "%PYTHON_EXE%" -m picture_tool.operator_job fail-unloadable "%WORKER_HANDOFF%" --reason window-exit
     if not defined BACKGROUND_ARG pause
     exit /b 1
 )

@@ -7,6 +7,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- 訓練端在接手工作前就停下時，工作會標成失敗並寫明原因，不再永遠停在「等待處理」。檢測端建立工作時把
+  `status.json` 寫成 `queued`，在訓練視窗讀進交接檔之前沒有人再寫它；而 `queued` 的工作沒有記錄訓練行程，檢測端
+  也無從檢查它是否還活著。補訓和新模型都走這條路。現在：
+  - 交接檔讀不進來（沒通過檢查）：訓練視窗把工作改成 `failed`，`error` 是檢查失敗的原因，背景模式以結束碼 1 結束
+    （之前只寫進看不到的視窗 log，結束碼 0）。資料不足（`waiting_feedback`）仍以 0 結束。
+  - 啟動器的環境檢查（`picture_tool.doctor --runtime-only`）失敗：`open_operator_training.bat` 把工作改成
+    `failed`，提示在這台電腦執行 `open_operator_training.bat --check`。
+  - 訓練視窗在接手前以非 0 結束：工作仍是 `queued` 時由啟動器改成 `failed`。啟動器改判「結束碼不是 0」：原本的
+    `if errorlevel 1` 把原生當掉的負數結束碼當成成功，以 0 結束。
+  寫入前只認 `.operator_handoff/jobs/<id>/status.json` 且記錄同一個 job，只取代 `queued`／`failed`／`cancelled`／
+  `waiting_feedback`；其他狀態有訓練行程在記錄，由檢測端的行程檢查處理（`operator_job.fail_unloadable_job`）。
+  Python 本身找不到、或載入不了 `picture_tool` 時仍無法標記。2026-12-17 在沙盒導入新產品時發現（當時是 epochs 超出
+  範圍的交接檔）。
+- 驗證（2026-12-21，分支 `fix/unloadable-handoff-fails-job`，yolo_train_py311：Python 3.11.17、torch 2.13.0+cpu、
+  ultralytics 8.3.253）：新測試修正前失敗（視窗測試：狀態停在 `queued`）、修正後通過；pytest 1834 passed、5 skipped；
+  ruff、lint ratchet 171、mypy 通過。沙盒（`D:\tmp\newprod_1217`）照推論端的方式啟動真的
+  `open_operator_training.bat`：epochs 10 的交接檔，修正前結束碼 0、`queued`、輸出沒有任何錯誤，修正後結束碼 1、
+  `failed`、error 為 `training_options.epochs must be between 20 and 300.`（推論端 e0f168d 的工作清單顯示為「失敗」
+  與這個原因）；環境檢查失敗（base Python）、Qt 平台無法啟動、接手前模擬原生當掉（修正前結束碼 0、`queued`）都變成
+  `failed`；正常交接檔（新產品，20 epochs，真的 Ultralytics 與 MLflow）照常部署 v1.0.0、結束碼 0，約 28 分鐘。
+
 ---
 
 ## [0.6.3] — 2026-12-17
