@@ -380,3 +380,36 @@ class TestPipelineRun:
 
         assert "Running task: task1" in caplog.text
         assert "Task task1 completed" in caplog.text
+
+
+class TestPipelineWithoutDependencies:
+    """Deploying an approved candidate must not retrain it.
+
+    ``deploy`` depends on ``yolo_evaluation``, which depends on ``yolo_train``;
+    collecting dependencies would train a new model and deploy that instead of
+    the one that was evaluated and approved.
+    """
+
+    def _tasks(self, ran):
+        def make(name):
+            return lambda c, a: ran.append(name)
+
+        return {
+            "train": Task("train", make("train")),
+            "evaluate": Task("evaluate", make("evaluate"), dependencies=["train"]),
+            "deploy": Task("deploy", make("deploy"), dependencies=["evaluate"]),
+        }
+
+    def test_requested_tasks_only(self):
+        ran = []
+        Pipeline(self._tasks(ran)).run(["deploy"], {}, SimpleNamespace(), include_dependencies=False)
+        assert ran == ["deploy"]
+
+    def test_dependencies_are_still_collected_by_default(self):
+        ran = []
+        Pipeline(self._tasks(ran)).run(["deploy"], {}, SimpleNamespace())
+        assert ran == ["train", "evaluate", "deploy"]
+
+    def test_an_unknown_task_is_still_refused(self):
+        with pytest.raises(ValueError, match="Unknown task"):
+            Pipeline(self._tasks([])).run(["nope"], {}, SimpleNamespace(), include_dependencies=False)

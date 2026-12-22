@@ -55,8 +55,8 @@ graph LR
 |---|---|---|---|
 | **`workspace.yaml`**：跨專案路徑 | 雙方各自解析 | `workspace_paths.py` | `core/workspace.py` |
 | **操作員交接**：`data/.operator_handoff/jobs/<job_id>/handoff.json`（schema 1–6）；`new_model` 工作（`job_kind`，需 schema 6）放在 `data/new_models/<job_id>/.operator_handoff/jobs/<job_id>/` | 推論寫，訓練讀 | `gui/operator_handoff.py` | `tools/export_review_dataset.py::export_operator_handoff`；新模型：`core/services/new_model_job.py` |
-| **工作狀態**：同目錄的 `status.json`；部署完成時另記 `deployed_version`、`deployed_weight_sha256`（只在站點 `deployment_manifest.yaml` 的 `training_job_id` 就是這筆工作時） | 推論建立工作時寫初始狀態；之後只有訓練端寫入（訓練行程，或接手前就停下時的啟動器，見 §6 的狀態說明） | `operator_job.py`（`deployed_model_record`） | `app/gui/model_update_status_dialog.py` 讀取 |
-| **取消請求**：同目錄的 `control.json` | 推論寫，訓練讀 | `operator_job.refresh_operator_job_lease` | `tools/operator_job_control.py` |
+| **工作狀態**：同目錄的 `status.json`；部署完成時另記 `deployed_version`、`deployed_weight_sha256`（只在站點 `deployment_manifest.yaml` 的 `training_job_id` 就是這筆工作時）；新模型工作評估通過時記 `candidate`（`weights`、`weights_sha256`、`run_dir`、`report`、`evaluation`） | 推論建立工作時寫初始狀態；之後只有訓練端寫入（訓練行程，或接手前就停下時的啟動器，見 §6 的狀態說明） | `operator_job.py`（`deployed_model_record`） | `app/gui/model_update_status_dialog.py` 讀取 |
+| **控制請求**：同目錄的 `control.json`；`action` 為 `cancel`、`approve_deploy`（含 `approved_weight_sha256`）或 `decline_deploy` | 推論寫，訓練讀 | `operator_job.refresh_operator_job_lease`（取消）、`operator_approval.read_deploy_approval`（同意） | `tools/operator_job_control.py` |
 | **啟動訓練**：`open_operator_training.bat <handoff> --background`；`--open` 開工具；`--label <request.json>` 替「新模型」頁開 LabelImg | 推論啟動訓練端行程 | `gui/app.py`、`annotate.py` | `app/gui/training_launcher.py` |
 | **可攜補訓包**（zip，換一台電腦補訓用） | 推論匯出，訓練匯入 | `portable_training_package.py` | `tools/portable_training_package.py` |
 | **站點模型目錄** `models/<P>/<A>/yolo/` | 訓練寫（deploy），推論讀 | `tasks/deploy.py` | `core/services/model_manager.py`、`model_version_registry.py` |
@@ -270,6 +270,16 @@ sequenceDiagram
 
 **`status.json` 的狀態**：`queued` → `waiting_annotation` → `preparing_dataset` → `training` → `evaluating` → `deploying` → `deployed`。
 另有 `cancelling`、`cancelled`、`waiting_feedback`（資料不足）、`failed`。
+**新模型工作**（`job_kind: new_model`，0.7.0 起）在 `evaluating` 之後停在 `awaiting_approval`：第一段跑 `YOLO: train and evaluate`
+（不含 `deploy`），結束時以 `operator_approval.load_deploy_candidate` 讀 `evaluation_gate.json`（評估記下它判的權重與 sha256，
+磁碟上那份必須沒變）記成 `candidate`，訓練程序結束、不持有站點鎖。推論端寫 `approve_deploy` 並再啟動一次後，
+`MainWindow._start_approved_deploy` 先以 `read_deploy_approval` 核對（job、request_id 未處理、sha256 與候選相同、檔案沒變），
+把 `yolo_evaluation.weights` 釘在那份權重，以 `YOLO: deploy approved candidate`（只有 `deploy`）、`include_dependencies=False`
+執行，寫 `deploying` 與 `handled_control_request_id`。核對不符 → `failed`；沒有同意請求 → 不動工作、結束碼 1。
+`decline_deploy` 只由推論端記錄，推論端把該工作顯示為 `declined`。補訓工作不經過這一步。
+`candidate.evaluation` 另帶 `evaluated_images`（評估那一組含增強的總張數）與 `evaluated_originals`（背後的原圖數，
+依切分的同一分組規則從 `training_provenance.json` 計算，`split_source_counts`）；資料集沒有 provenance 時兩者為
+`null`，推論端與報告都寫「原圖數沒有記錄」。增強圖與原圖同組，不是獨立證據。
 `queued` 的工作還沒有記錄任何訓練行程，推論端無從檢查它是否還活著，所以訓練端在接手前停下時，要自己把工作改成
 `failed`（`operator_job.fail_unloadable_job`，只認 `.operator_handoff/jobs/<id>/` 底下、記錄同一個 job 的
 `status.json`，只取代 `queued`／`failed`／`cancelled`／`waiting_feedback`）：交接檔讀不進來時由訓練視窗寫入原因並以
@@ -477,7 +487,7 @@ GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，LabelI
 | **高** | **補標存檔位置對不上**：LabelImg 以帶前綴的檔名（`1-補框-xxx.txt`）存進 `review_pending/labels/`，但晉升邏輯只讀不帶前綴的 `xxx.txt`，sidecar 對帳也只掃 `annotation_images/`。結果是操作員存的標註可能一直停在 `missing_label`／`unchanged_draft`，草稿框也不會顯示在 LabelImg 裡。始於 `0bc5a4d`（2026-08-17） | `pending_annotations.py:244-255, 296-304, 643-649`；`libs/labelImg/labelImg.py:1180-1193, 1471-1477` |
 | 高 | **可攜補訓包不會套用驗收 Gate**：匯入時 handoff 被改寫成 schema 4，而驗收 Gate 只在 schema ≥ 6 才強制。補訓結果也沒有送回產線的路徑 | `portable_training_package.py:342`；`gui/operator_handoff.py:1297` |
 | 中 | **CLI 文件寫法錯誤**（實測）：舊文件的 `picture-tool-pipeline --config … --tasks full` 會回 `No such option: --config`。另外 `--task-groups` 用 `set` 展開，沒有依賴關係的任務執行順序每次可能不同 | `cli.py`；`main_pipeline.py:182-188` |
-| 中 | **評估 Gate 證據沒有綁定權重**：`evaluation_gate.json` 沒有記錄權重的 sha，deploy 只看 `passed` 欄位 | `eval/yolo_evaluator.py:255-266` |
+| 中 | **補訓的部署不核對評估過的權重**：0.7.0 起 `evaluation_gate.json` 記下權重路徑與 sha256，新模型工作同意部署時會核對；補訓的 deploy 仍只看 `passed` 欄位 | `tasks/deploy.py`（`_load_evaluation_gate`） |
 | 中 | **兩條發布路徑的版本號可能衝突**：`runtime_pair_deployment` 只掃 `*.onnx`，deploy 掃所有 runtime 副檔名 | `runtime_pair_deployment.py:466`；`tasks/deploy.py:208-232` |
 | 中 | **顏色門檻不一致，fixture 沒抓到**：Black 門檻訓練端是 0.45，推論端已改成 0.20；`edge_margin` 裁切也不在 fixture 涵蓋範圍內。目前方向是訓練 Gate 比產線嚴，比較安全，但這項差異沒有記錄 | `color/color_verifier.py:241-249`；推論 `core/stats_color_checker.py:51-58` |
 | 中 | **autotrain 單一實例只保護 `run`**：手動執行的 `cycle`、`collect`、`select` 不取鎖，可能和排程中的 `run` 重複 resume 同一個 cycle | `autotrain/cli.py:85-164`；`runner.py:155-168` |

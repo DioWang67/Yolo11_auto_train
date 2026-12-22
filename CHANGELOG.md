@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- 新模型工作在部署前停下，等工程同意。第一段照舊做增強、訓練、評估、產生報告，但不部署：評估關卡通過時，工作停在
+  `awaiting_approval`（推論端顯示「等待同意部署」），狀態檔記下候選（評估的權重、sha256、評估結果、報告路徑）。
+  推論端寫入 `control.json` 的 `approve_deploy`（指名那份權重的 sha256）並再啟動一次訓練程序後，第二段**只部署那份
+  權重**：設定釘在評估過的權重上，而且只跑 `deploy`、不收集相依任務（`deploy` 相依評估與訓練，收集的話會重新訓練、
+  部署另一份）。同意的不是那份權重、或權重在評估後被改過，就標成失敗並寫明原因；沒有同意請求就不動工作。不同意
+  （`decline_deploy`）由推論端記錄，訓練端不用再跑。補訓（`retrain`）不變：它已經有「部署後驗收才上線」。
+  `src/picture_tool/operator_approval.py`、`gui/main_window.py`、`gui/workflows.py`（`YOLO: train and evaluate`、
+  `YOLO: deploy approved candidate`）、`pipeline/core.py`（`include_dependencies`）。
+- 評估結果 `evaluation_gate.json` 記下它判的是哪一份權重（路徑與 sha256）、切分、信心門檻、門檻值與每個類別的
+  precision／recall／mAP。之前評估結果沒有綁定權重（規格書 GAP-12），部署只能再依修改時間找「最新的一次」。
+- 報告加上「部署判斷」：能不能部署、評估的權重、各指標與門檻、目前上線模型、沒過的原因、各類別表；讀的是和部署
+  關卡、同意步驟同一份 `evaluation_gate.json`。原本只列訓練最後一輪的驗證集數字。
+- 評估結果與報告寫出評估用了幾張**原圖**（`evaluated_originals`），不只是含增強圖的總張數（`evaluated_images`）。
+  增強圖跟原圖在同一組，不是獨立證據：2026-12-21 的 TrialPCB 沙盒訓練，報告寫 `test=99`，實際是 10 張原圖各帶約
+  9 張增強圖。原圖數依切分用的同一分組規則（去掉 `_aug_N`）從 `training_provenance.json` 計算
+  （`split/dataset_splitter.py` 的 `split_source_counts`）；報告的張數行每組都標原圖數，「部署判斷」段並寫明原圖
+  拍自幾片板子系統無法確認。資料集沒有 provenance 時寫「原圖數沒有記錄」。候選紀錄（`status.json` 的
+  `candidate.evaluation`）帶著這兩個數字給推論端。同一次查核也確認：兩次沙盒訓練的訓練、驗證、測試三組原圖互不重疊。
+
 ---
 
 ## [0.6.4] — 2026-12-21

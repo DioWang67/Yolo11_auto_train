@@ -16,9 +16,22 @@ from picture_tool.gui.theme import (
     log_severity_status,
     muted_text,
 )
+from picture_tool.gui.workflows import (
+    DEPLOY_APPROVED_CANDIDATE,
+    TRAIN_AND_DEPLOY,
+    TRAIN_AND_EVALUATE,
+)
 from picture_tool.operator_acceptance import (
     OperatorAcceptanceError,
     load_operator_acceptance_summary,
+)
+from picture_tool.operator_approval import (
+    AWAITING_APPROVAL,
+    DeployApprovalError,
+    DeployApprovalMissing,
+    load_deploy_candidate,
+    read_deploy_approval,
+    requires_approval,
 )
 from PyQt5 import QtCore, QtGui
 from PyQt5.QtWidgets import (
@@ -194,6 +207,17 @@ def _operator_error_message(message: str) -> str:
     return message
 
 
+def _status_state(status_path: Path) -> str:
+    """The ``state`` a job's ``status.json`` records ("" if unreadable)."""
+    import json
+
+    try:
+        payload = json.loads(Path(status_path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    return str(payload.get("state") or "") if isinstance(payload, dict) else ""
+
+
 def _operator_error_state(message: str) -> str:
     """Map recoverable data shortages separately from execution failures."""
     normalized = message.lower()
@@ -233,6 +257,10 @@ class MainWindow(QMainWindow):
         self._operator_handoff = None
         self._operator_training_lock = None
         self._operator_cancel_requested = False
+        # A new-model job's first run ends awaiting approval instead of deploying.
+        self._operator_stops_for_approval = False
+        # False only while starting the approved deploy (see _start_approved_deploy).
+        self._pipeline_include_dependencies = True
         self._operator_mode_enabled = False
         self._background_mode = False
         self._close_when_pipeline_stops = False
@@ -630,7 +658,12 @@ class MainWindow(QMainWindow):
         self.reset_task_statuses(selected_tasks)
 
         # Start via manager
-        self.manager.start_pipeline(selected_tasks, config_path, product)
+        self.manager.start_pipeline(
+            selected_tasks,
+            config_path,
+            product,
+            include_dependencies=self._pipeline_include_dependencies,
+        )
         return True
 
     def apply_operator_handoff(self, handoff_path: str | Path) -> None:
@@ -685,6 +718,8 @@ class MainWindow(QMainWindow):
                 ),
             )
             self._set_operator_mode(pending=target.pending_count > 0)
+            if self._start_approved_deploy(handoff):
+                return
             if target.pending_count > 0:
                 class_names = list(
                     (prepared.get("yolo_training", {}) or {}).get("class_names") or []
@@ -730,10 +765,10 @@ class MainWindow(QMainWindow):
             prepared = apply_handoff_to_config(self.manager.config, handoff)
             self.manager.update_config(prepared)
             self.config_editor.set_config(prepared)
-            if not self.task_control.apply_workflow("YOLO: train and deploy"):
-                raise OperatorHandoffError(
-                    "The 'YOLO: train and deploy' workflow is unavailable."
-                )
+            self._operator_stops_for_approval = requires_approval(handoff.job_kind)
+            workflow = TRAIN_AND_EVALUATE if self._operator_stops_for_approval else TRAIN_AND_DEPLOY
+            if not self.task_control.apply_workflow(workflow):
+                raise OperatorHandoffError(f"The '{workflow}' workflow is unavailable.")
 
             self._operator_handoff_target = target
             self._operator_handoff = handoff
@@ -802,6 +837,125 @@ class MainWindow(QMainWindow):
             return
         if written is None:
             self.log_message(f"[WARNING] Operator job status left unchanged for {handoff_path}")
+
+    def _start_approved_deploy(self, handoff) -> bool:
+        """Deploy an approved candidate instead of training, when that is this run's job.
+
+        A new-model job ends its first run awaiting approval. Once an engineer
+        approves the candidate, the inference GUI starts the worker again, and
+        this run deploys exactly the evaluated weights: the config is pinned to
+        them and only ``deploy`` runs (its dependencies would retrain).
+
+        Returns:
+            True when this run was meant for the approved deploy, whether it
+            started it or found no approval and left the job as it was.
+
+        Raises:
+            DeployApprovalError: The approval names other weights, or the
+                evaluated weights changed; the caller marks the job failed.
+        """
+        status_path = handoff.status_path
+        if status_path is None or not requires_approval(handoff.job_kind):
+            return False
+        if _status_state(status_path) != AWAITING_APPROVAL:
+            return False
+        from picture_tool.gui.operator_handoff import OperatorHandoffError
+        from picture_tool.operator_job import acquire_target_training_lock
+
+        job_id = handoff.job_id or handoff.path.stem
+        try:
+            approval = read_deploy_approval(status_path, job_id)
+        except DeployApprovalMissing as exc:
+            self.log_message(f"[WARNING] {exc} The job keeps waiting for approval.")
+            self._operator_handoff = None
+            self._request_background_exit(exit_code=1)
+            return True
+        target = handoff.selected_target
+        self._operator_training_lock = acquire_target_training_lock(
+            handoff.data_root, product=target.product, area=target.area, job_id=job_id
+        )
+        prepared = dict(self.manager.config)
+        evaluation = dict(prepared.get("yolo_evaluation") or {})
+        evaluation["weights"] = str(approval.weights)
+        prepared["yolo_evaluation"] = evaluation
+        self.manager.update_config(prepared)
+        self.config_editor.set_config(prepared)
+        if not self.task_control.apply_workflow(DEPLOY_APPROVED_CANDIDATE):
+            raise OperatorHandoffError(f"The '{DEPLOY_APPROVED_CANDIDATE}' workflow is unavailable.")
+        self._operator_handoff_target = target
+        self._operator_cancel_requested = False
+        self._operator_stops_for_approval = False
+        self._publish_operator_status(
+            state="deploying",
+            message="已同意部署，正在部署評估過的模型",
+            progress=95,
+            pending_count=0,
+            error="",
+            handled_control_request_id=approval.request_id,
+        )
+        self._start_operator_job_heartbeat()
+        self.config_panel.setEnabled(False)
+        self.task_control.setEnabled(False)
+        self._pipeline_include_dependencies = False
+        try:
+            started = self.start_pipeline()
+        finally:
+            self._pipeline_include_dependencies = True
+        if not started:
+            raise OperatorHandoffError("Deployment was not started.")
+        return True
+
+    def _publish_awaiting_approval(self) -> bool:
+        """Record the evaluated candidate and leave the job for an engineer to approve."""
+        from picture_tool.path_resolver import resolve_project_paths
+        from picture_tool.pipeline.artifacts import find_yolo_run_artifact
+
+        product = self.config_panel.get_product_override()
+        config = resolve_project_paths(self.manager.config, product) if product else self.manager.config
+        report_root = Path(str((config.get("report") or {}).get("output_dir", "./reports"))).resolve()
+        try:
+            artifact = find_yolo_run_artifact(config)
+            if artifact is None:
+                raise DeployApprovalError("No trained weights were found after evaluation.")
+            candidate = load_deploy_candidate(artifact.run_dir, report_root)
+        except DeployApprovalError as exc:
+            self._publish_operator_status(
+                state="failed",
+                message="找不到可以同意部署的評估結果",
+                error=str(exc),
+            )
+            return False
+        self._publish_operator_status(
+            state=AWAITING_APPROVAL,
+            message="評估通過，等待同意部署",
+            progress=90,
+            pending_count=0,
+            error="",
+            candidate=candidate.to_status(),
+        )
+        return True
+
+    def _operator_completion_message(self, target, handoff, stopped_for_approval: bool) -> str:
+        """What a finished operator run tells the engineer (and its log)."""
+        label = f"{target.product}/{target.area}"
+        if stopped_for_approval:
+            return f"{label} 評估完成，等待工程同意後才會部署。"
+        if handoff is None:
+            return f"{label} 訓練與部署已完成。"
+        try:
+            return load_operator_acceptance_summary(
+                handoff.inference_models_dir,
+                product=target.product,
+                area=target.area,
+            ).to_operator_text()
+        except OperatorAcceptanceError as exc:
+            self.log_message(
+                f"[WARNING] Deployment finished but acceptance evidence could not be loaded: {exc}"
+            )
+            return (
+                f"{label} 訓練與部署已完成。"
+                f"\n\n無法讀取完整離線驗收證據，請勿直接認定產線驗收完成。\n{exc}"
+            )
 
     def _publish_operator_status(self, *, state: str, message: str, **values) -> None:
         """Publish the current operator job state without masking pipeline errors."""
@@ -1114,6 +1268,8 @@ class MainWindow(QMainWindow):
         operator_target = self._operator_handoff_target
         operator_handoff = self._operator_handoff
         operator_was_cancelled = self._operator_cancel_requested
+        stopped_for_approval = self._operator_stops_for_approval and not operator_was_cancelled
+        self._operator_stops_for_approval = False
         self._operator_handoff_target = None
         if operator_target is not None:
             if operator_was_cancelled:
@@ -1121,6 +1277,8 @@ class MainWindow(QMainWindow):
                     state="cancelled",
                     message="模型更新已停止",
                 )
+            elif stopped_for_approval:
+                self._publish_awaiting_approval()
             else:
                 from picture_tool.operator_job import deployed_model_record
 
@@ -1172,26 +1330,9 @@ class MainWindow(QMainWindow):
                 if self._background_mode:
                     self._request_background_exit()
             else:
-                acceptance_message = (
-                    f"{operator_target.product}/{operator_target.area} 訓練與部署已完成。"
+                acceptance_message = self._operator_completion_message(
+                    operator_target, operator_handoff, stopped_for_approval
                 )
-                if operator_handoff is not None:
-                    try:
-                        acceptance = load_operator_acceptance_summary(
-                            operator_handoff.inference_models_dir,
-                            product=operator_target.product,
-                            area=operator_target.area,
-                        )
-                        acceptance_message = acceptance.to_operator_text()
-                    except OperatorAcceptanceError as exc:
-                        self.log_message(
-                            "[WARNING] Deployment finished but acceptance evidence "
-                            f"could not be loaded: {exc}"
-                        )
-                        acceptance_message += (
-                            "\n\n無法讀取完整離線驗收證據，請勿直接認定產線驗收完成。\n"
-                            f"{exc}"
-                        )
                 if self._background_mode:
                     self.log_message(f"[SUCCESS] {acceptance_message}")
                     self._request_background_exit()

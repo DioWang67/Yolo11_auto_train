@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -9,6 +10,7 @@ import yaml
 from picture_tool.utils.experiment import write_experiment
 from picture_tool.utils.experiment import _load_metrics_csv  # type: ignore
 from picture_tool.pipeline.utils import detect_existing_weights
+from picture_tool.split.dataset_splitter import split_source_counts
 
 import os
 
@@ -146,6 +148,14 @@ def evaluate_yolo(
         metrics,
         run_dir,
         baseline_metrics=baseline_metrics,
+        evidence={
+            "weights": str(weights_path),
+            "weights_sha256": _sha256_file(weights_path),
+            "split": split,
+            "conf": confidence,
+            "per_class": _per_class_metrics(results),
+            **_evaluation_set_size(dataset_dir, split),
+        },
     )
     write_experiment(
         run_type="eval",
@@ -202,13 +212,66 @@ def _extract_metrics(results: Any) -> dict[str, float]:
     return metrics
 
 
+def _per_class_metrics(results: Any) -> dict[str, dict[str, float]]:
+    """Precision, recall and mAP per class, as Ultralytics reports them.
+
+    Empty when the results carry no per-class breakdown, so an older or odd
+    results object never fails the evaluation over a report detail.
+    """
+    box = getattr(results, "box", None)
+    indices = getattr(results, "ap_class_index", None)
+    names = getattr(results, "names", None) or {}
+    if box is None or indices is None or not hasattr(box, "class_result"):
+        return {}
+    per_class: dict[str, dict[str, float]] = {}
+    for position, class_index in enumerate(indices):
+        precision, recall, map50, map50_95 = box.class_result(position)
+        name = str(names.get(int(class_index), class_index))
+        per_class[name] = {
+            "precision": float(precision),
+            "recall": float(recall),
+            "map50": float(map50),
+            "map50_95": float(map50_95),
+        }
+    return per_class
+
+
+def _evaluation_set_size(dataset_dir: Path, split: str) -> dict[str, int | None]:
+    """How many images the evaluation judged, and how many original photos behind them.
+
+    ``None`` when the split has no provenance record: the approval then reads
+    "not recorded" instead of an image count that includes augmented copies.
+    """
+    counts = split_source_counts(dataset_dir).get(split)
+    return {
+        "evaluated_images": counts.images if counts else None,
+        "evaluated_originals": counts.originals if counts else None,
+    }
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _evaluate_gate(
     config: dict[str, Any],
     metrics: dict[str, float],
     run_dir: Path,
     *,
     baseline_metrics: dict[str, float] | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> EvaluationGateReport:
+    """Judge ``metrics`` against the configured gate and write ``evaluation_gate.json``.
+
+    Args:
+        evidence: What was judged (weights path and sha256, split, confidence,
+            per-class metrics). Written into the same file so that approval
+            deploys exactly these weights and the report can show the rest.
+    """
     gate = ((config.get("yolo_evaluation", {}) or {}).get("gate", {}) or {})
     enabled = bool(gate.get("enabled", False))
     failures: list[str] = []
@@ -252,6 +315,12 @@ def _evaluate_gate(
                     f"to {metrics[name]:.4f}"
                 )
 
+    recorded_thresholds = {
+        name: float(value) for name, value in thresholds.items() if value is not None
+    }
+    if enabled:
+        recorded_thresholds["max_regression"] = float(gate.get("max_regression", 0.05))
+
     report_path = run_dir / "evaluation_gate.json"
     payload = {
         "passed": not failures,
@@ -262,7 +331,9 @@ def _evaluate_gate(
             "same_dataset" if baseline_metrics is not None else "historical_manifest"
         ),
         "failures": failures,
+        "thresholds": recorded_thresholds,
     }
+    payload.update(evidence or {})
     _write_json_atomic(report_path, payload)
     return EvaluationGateReport(
         passed=not failures,
