@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.7.1] — 2026-12-22
+
+補訓（模型補訓）改成最後才部署：冒煙推論、品質彙整與報告都在部署之前，任一失敗站點都不動；工作最後的狀態跟著站點
+的部署清單，不再在模型已換掉時顯示失敗或已停止、或沒部署卻顯示部署完成。合併於 #59；推論端只補手冊與修訂紀錄
+（yolo11_inference #106），不需要更新程式。新模型流程不變。
+
 ### Fixed
 - 補訓（`YOLO: train and deploy`）改成最後才部署。冒煙推論（`batch_inference`，用新權重跑測試圖）、品質彙整
   （`qc_summary`）與報告（`generate_report`）都在 `deploy` 之前，任一失敗就不部署，站點不動。之前
