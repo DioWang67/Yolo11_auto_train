@@ -6,6 +6,7 @@ from picture_tool.gui.operator_workflow_panel import (
     PUBLISHED_JOB_STATES,
     build_operator_workflow_presentation,
 )
+from picture_tool.gui.workflows import OPERATOR_TASK_STATES
 
 
 MAIN_WINDOW_SOURCE = (
@@ -30,19 +31,13 @@ def _states_published_by_main_window() -> set[str]:
     without importing PyQt widgets.
     """
     tree = ast.parse(MAIN_WINDOW_SOURCE.read_text(encoding="utf-8"))
-    published: set[str] = set()
+    # Per-task states (``OPERATOR_TASK_STATES``, published as tasks start);
+    # they lived in a local ``operator_states`` dict of main_window until 0.7.1.
+    published: set[str] = {state for state, _message, _progress in OPERATOR_TASK_STATES.values()}
     for node in ast.walk(tree):
         # ``_publish_operator_status(state=...)`` including conditional values.
         if isinstance(node, ast.keyword) and node.arg == "state":
             published |= _string_constants(node.value)
-        # ``operator_states = {task: (state, message, progress), ...}``
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "operator_states"
-            for target in node.targets
-        ):
-            for value in getattr(node.value, "values", []):
-                if isinstance(value, ast.Tuple) and value.elts:
-                    published |= _string_constants(value.elts[0])
         # ``_operator_error_state`` maps exceptions onto lifecycle states.
         if (
             isinstance(node, ast.FunctionDef)

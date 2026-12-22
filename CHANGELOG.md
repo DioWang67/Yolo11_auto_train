@@ -7,6 +7,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+- 補訓（`YOLO: train and deploy`）改成最後才部署。冒煙推論（`batch_inference`，用新權重跑測試圖）、品質彙整
+  （`qc_summary`）與報告（`generate_report`）都在 `deploy` 之前，任一失敗就不部署，站點不動。之前
+  `TASK_DISPLAY_ORDER` 把 `deploy` 排在它們前面，2026-12-17、12-21 的沙盒實跑紀錄（`Resolved task order`）都是先部署。
+  結果是冒煙推論擋不住部署；部署之後的步驟一失敗，工作就記成失敗，但站點的模型其實已經換了。新模型的兩段流程不受影響。
+  `gui/workflows.py`、`tests/test_workflow_task_order.py`。
+- 工作最後的狀態跟著站點實況，由 `operator_job.decide_operator_outcome` 決定，`on_pipeline_finished` 與
+  `on_pipeline_error` 都用它：
+  - 只有站點清單記錄了這個工作的部署，才記 `deployed`。
+  - 流程跑完卻沒有部署紀錄（例如部署被關掉），記 `failed`，原因是「部署沒有留下屬於本工作的紀錄」。
+  - 開始寫入站點前收到停止要求就不寫（`DeploymentCancelledError`），記 `cancelled`。
+  - 開始寫入後才收到的停止要求，不中斷寫入，工作記 `deployed`，訊息寫「收到停止要求時已在寫入站點，模型已部署完成」。
+
+  之前只要有人要求停止，一律記 `cancelled`；流程跑完，一律記 `deployed`。所以部署途中按取消，新模型已經上了站點，
+  工作卻顯示已取消。`operator_job.py`、`tasks/deploy.py`、`gui/main_window.py`；測試在
+  `tests/test_operator_job_deployed_record.py`、`tests/test_deploy_cancel.py`、`tests/test_unloadable_handoff_window.py`。
+- 推論端看到的進度改成依實際順序遞增：資料檢查 15、增強 20、切分 30、訓練 40、評估 78、位置驗證 84、冒煙推論 88、
+  品質彙整 91、報告 93、部署 95。之前部署後會從 95 退回 87，前段也有兩處倒退。進度對照表 `OPERATOR_TASK_STATES`
+  從 `main_window` 的區域變數移到 `gui/workflows.py`。`tests/test_operator_workflow_panel.py` 改從新位置讀這張表，
+  繼續確認每個狀態在推論端都有畫面。
+- `docs/ARCHITECTURE.md` 的補訓順序改成實際順序。
+
 ---
 
 ## [0.7.0] — 2026-12-22

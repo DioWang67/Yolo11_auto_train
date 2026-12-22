@@ -184,7 +184,7 @@ picture-tool-pipeline describe yolo_train
 
 設定檔的任務群組（`configs/default_pipeline.yaml`）：`preprocess`、`augmentation`、`split`、`train`、`anomalib`、`inference`、`quality`、`full`。
 `full` **不含** `deploy`、`artifact_bundle`、`data_sync`。
-現場補訓使用的是 GUI 寫死在程式裡的預設流程「YOLO: train and deploy」（`gui/workflows.py:53-72`）：augmentation → lint → split → train → position_validation → evaluation → report → batch_inference → qc_summary → deploy。
+現場補訓使用的是 GUI 寫死在程式裡的預設流程「YOLO: train and deploy」（`gui/workflows.py` 的 `WORKFLOW_PRESETS`）。實際執行順序由 `TASK_DISPLAY_ORDER` 與相依關係決定：lint → augmentation → split → train → evaluation → position_validation → batch_inference → qc_summary → report → deploy。`deploy` 一律最後，部署前任何一步失敗都不部署（0.7.1 起；之前 deploy 排在 batch_inference、qc_summary、report 之前）。`tests/test_workflow_task_order.py` 斷言這個順序。
 
 ### 4.3 設定
 

@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 import yaml
 
-from picture_tool.operator_job import deployed_model_record
+from picture_tool.operator_job import (
+    OUTCOME_CANCELLED,
+    OUTCOME_DEPLOYED,
+    OUTCOME_DEPLOYED_AFTER_CANCEL,
+    OUTCOME_FAILED,
+    OUTCOME_NO_DEPLOY_RECORD,
+    decide_operator_outcome,
+    deployed_model_record,
+)
 
 SHA = "a" * 64
 
@@ -68,3 +76,59 @@ def test_an_empty_job_id_never_matches(tmp_path: Path) -> None:
     _manifest(tmp_path, training_job_id="", deployed_version="1.0.7", weight_sha256=SHA)
 
     assert deployed_model_record(tmp_path, "Cable1", "A", "") == {}
+
+
+# -- the job's last state follows the station, not the pipeline's exit ------------------
+
+RECORD = {"deployed_version": "1.0.7", "deployed_weight_sha256": SHA}
+
+
+@pytest.mark.parametrize(
+    ("deployed", "cancel_requested", "pipeline_failed", "expected"),
+    [
+        (RECORD, False, False, OUTCOME_DEPLOYED),
+        # A stop that came while files were written: the transaction finished.
+        (RECORD, True, True, OUTCOME_DEPLOYED_AFTER_CANCEL),
+        # Something failed after the station changed: the station is the truth.
+        (RECORD, False, True, OUTCOME_DEPLOYED),
+        ({}, True, True, OUTCOME_CANCELLED),
+        ({}, True, False, OUTCOME_CANCELLED),
+        ({}, False, True, OUTCOME_FAILED),
+        # The pipeline ended cleanly but nothing of this job is on the station
+        # (deploy switched off, or skipped): before 0.7.1 this read "deployed".
+        ({}, False, False, OUTCOME_NO_DEPLOY_RECORD),
+    ],
+)
+def test_outcome_follows_the_station_record(deployed, cancel_requested, pipeline_failed, expected) -> None:
+    assert (
+        decide_operator_outcome(
+            deployed=deployed, cancel_requested=cancel_requested, pipeline_failed=pipeline_failed
+        )
+        == expected
+    )
+
+
+EARLIER = {"deployed_version": "1.0.6", "deployed_weight_sha256": "c" * 64}
+
+
+@pytest.mark.parametrize(
+    ("deployed", "pipeline_failed", "expected"),
+    [
+        # The same job ran before (a retry, or its handoff opened again) and its
+        # manifest is still the one on the station: this run deployed nothing.
+        (EARLIER, True, OUTCOME_FAILED),
+        (EARLIER, False, OUTCOME_NO_DEPLOY_RECORD),
+        # This run wrote a new version over its own earlier one.
+        (RECORD, False, OUTCOME_DEPLOYED),
+    ],
+)
+def test_a_record_already_there_when_the_run_started_is_not_this_runs(deployed, pipeline_failed, expected) -> None:
+    assert (
+        decide_operator_outcome(
+            deployed=deployed,
+            deployed_at_start=EARLIER,
+            cancel_requested=False,
+            pipeline_failed=pipeline_failed,
+        )
+        == expected
+    )

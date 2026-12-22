@@ -9,6 +9,7 @@ import socket
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -518,6 +519,43 @@ def deployed_model_record(
     if not version or not _SHA256_RE.fullmatch(weight_sha256):
         return {}
     return {"deployed_version": version, "deployed_weight_sha256": weight_sha256}
+
+
+#: How an operator job ended, judged by what is on the station
+#: (:func:`decide_operator_outcome`).
+OUTCOME_DEPLOYED = "deployed"
+OUTCOME_DEPLOYED_AFTER_CANCEL = "deployed_after_cancel"
+OUTCOME_CANCELLED = "cancelled"
+OUTCOME_FAILED = "failed"
+OUTCOME_NO_DEPLOY_RECORD = "no_deploy_record"
+
+
+def decide_operator_outcome(
+    *,
+    deployed: Mapping[str, str],
+    cancel_requested: bool,
+    pipeline_failed: bool,
+    deployed_at_start: Mapping[str, str] | None = None,
+) -> str:
+    """Decide an operator job's last state from the station, not the pipeline's exit.
+
+    Before 0.7.1 a job read "deployed" whenever the pipeline returned, and
+    "cancelled" whenever a stop had been asked, whatever the station held: a
+    stop that came during the deployment left the new model live under a
+    cancelled job. ``deployed`` is :func:`deployed_model_record` for this job
+    now; ``deployed_at_start`` is the same record taken before this run began.
+    A record that was already there belongs to an earlier run of the same job
+    (a retry, or its handoff opened again), so it is not this run's deployment.
+    """
+    if deployed and dict(deployed) == dict(deployed_at_start or {}):
+        deployed = {}
+    if deployed:
+        return OUTCOME_DEPLOYED_AFTER_CANCEL if cancel_requested else OUTCOME_DEPLOYED
+    if cancel_requested:
+        return OUTCOME_CANCELLED
+    if pipeline_failed:
+        return OUTCOME_FAILED
+    return OUTCOME_NO_DEPLOY_RECORD
 
 
 def _is_plain_name(value: str) -> bool:

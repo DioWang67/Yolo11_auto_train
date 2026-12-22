@@ -18,6 +18,7 @@ from picture_tool.gui.theme import (
 )
 from picture_tool.gui.workflows import (
     DEPLOY_APPROVED_CANDIDATE,
+    OPERATOR_TASK_STATES,
     TRAIN_AND_DEPLOY,
     TRAIN_AND_EVALUATE,
 )
@@ -32,6 +33,15 @@ from picture_tool.operator_approval import (
     load_deploy_candidate,
     read_deploy_approval,
     requires_approval,
+)
+from picture_tool.operator_job import (
+    OUTCOME_CANCELLED,
+    OUTCOME_DEPLOYED,
+    OUTCOME_DEPLOYED_AFTER_CANCEL,
+    OUTCOME_FAILED,
+    OUTCOME_NO_DEPLOY_RECORD,
+    decide_operator_outcome,
+    deployed_model_record,
 )
 from PyQt5 import QtCore, QtGui
 from PyQt5.QtWidgets import (
@@ -218,6 +228,13 @@ def _status_state(status_path: Path) -> str:
     return str(payload.get("state") or "") if isinstance(payload, dict) else ""
 
 
+_DEPLOYED_OUTCOMES = (OUTCOME_DEPLOYED, OUTCOME_DEPLOYED_AFTER_CANCEL)
+_DEPLOYED_MESSAGE = "模型訓練、驗證與部署已完成"
+_DEPLOYED_AFTER_CANCEL_MESSAGE = "收到停止要求時已在寫入站點，模型已部署完成"
+_CANCELLED_MESSAGE = "模型更新已停止"
+_NO_DEPLOY_RECORD_MESSAGE = "部署沒有留下屬於本工作的紀錄"
+
+
 def _operator_error_state(message: str) -> str:
     """Map recoverable data shortages separately from execution failures."""
     normalized = message.lower()
@@ -257,6 +274,9 @@ class MainWindow(QMainWindow):
         self._operator_handoff = None
         self._operator_training_lock = None
         self._operator_cancel_requested = False
+        # This job's station record before this run began (see
+        # _remember_deployment_at_start): an earlier run's deployment is not this run's.
+        self._operator_deployed_at_start: dict[str, str] = {}
         # A new-model job's first run ends awaiting approval instead of deploying.
         self._operator_stops_for_approval = False
         # False only while starting the approved deploy (see _start_approved_deploy).
@@ -794,6 +814,7 @@ class MainWindow(QMainWindow):
                 "font-weight: bold;"
             )
             self.start_btn.setText("開始訓練並部署")
+            self._remember_deployment_at_start(target, handoff)
             if not self.start_pipeline():
                 raise OperatorHandoffError("Training was not started.")
         except (OSError, RuntimeError, ValueError, yaml.YAMLError) as exc:
@@ -896,6 +917,7 @@ class MainWindow(QMainWindow):
         self._start_operator_job_heartbeat()
         self.config_panel.setEnabled(False)
         self.task_control.setEnabled(False)
+        self._remember_deployment_at_start(target, handoff)
         self._pipeline_include_dependencies = False
         try:
             started = self.start_pipeline()
@@ -1263,6 +1285,80 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Signal Handlers
     # ------------------------------------------------------------------
+    @staticmethod
+    def _deployed_record_now(target, handoff) -> dict[str, str]:
+        if handoff is None or target is None:
+            return {}
+        return deployed_model_record(
+            handoff.inference_models_dir,
+            target.product,
+            target.area,
+            handoff.job_id,
+        )
+
+    def _remember_deployment_at_start(self, target, handoff) -> None:
+        """Note what this job already has on the station before this run starts.
+
+        A retried job, or one whose handoff is opened again, finds its earlier
+        run's manifest still there; without this, a failure of the new run
+        would read as that earlier deployment.
+        """
+        self._operator_deployed_at_start = self._deployed_record_now(target, handoff)
+
+    def _publish_operator_outcome(
+        self,
+        target,
+        handoff,
+        *,
+        cancel_requested: bool,
+        error_message: str | None,
+    ) -> str:
+        """Publish an operator job's last state from what it left on the station.
+
+        Returns the outcome (``picture_tool.operator_job.OUTCOME_*``) so the
+        caller can word its log and dialog the same way.
+        """
+        # Name the weights this job put on disk, so the inference station can
+        # tell whether *this* job's model is the one live.
+        deployed = self._deployed_record_now(target, handoff)
+        outcome = decide_operator_outcome(
+            deployed=deployed,
+            deployed_at_start=self._operator_deployed_at_start,
+            cancel_requested=cancel_requested,
+            pipeline_failed=error_message is not None,
+        )
+        self._operator_deployed_at_start = {}
+        if outcome in _DEPLOYED_OUTCOMES:
+            self._publish_operator_status(
+                state="deployed",
+                message=(
+                    _DEPLOYED_AFTER_CANCEL_MESSAGE
+                    if outcome == OUTCOME_DEPLOYED_AFTER_CANCEL
+                    else _DEPLOYED_MESSAGE
+                ),
+                progress=100,
+                pending_count=0,
+                error="",
+                **deployed,
+            )
+        elif outcome == OUTCOME_CANCELLED:
+            self._publish_operator_status(state="cancelled", message=_CANCELLED_MESSAGE, error="")
+        elif outcome == OUTCOME_FAILED:
+            reason = error_message or ""
+            operator_message = _operator_error_message(reason)
+            self._publish_operator_status(
+                state=_operator_error_state(reason),
+                message=operator_message.splitlines()[0],
+                error=operator_message,
+            )
+        else:
+            self._publish_operator_status(
+                state="failed",
+                message=_NO_DEPLOY_RECORD_MESSAGE,
+                error=_NO_DEPLOY_RECORD_MESSAGE,
+            )
+        return outcome
+
     def on_pipeline_finished(self):
         """Handle pipeline completion."""
         operator_target = self._operator_handoff_target
@@ -1271,52 +1367,37 @@ class MainWindow(QMainWindow):
         stopped_for_approval = self._operator_stops_for_approval and not operator_was_cancelled
         self._operator_stops_for_approval = False
         self._operator_handoff_target = None
+        outcome: str | None = None
         if operator_target is not None:
-            if operator_was_cancelled:
-                self._publish_operator_status(
-                    state="cancelled",
-                    message="模型更新已停止",
-                )
-            elif stopped_for_approval:
+            if stopped_for_approval:
                 self._publish_awaiting_approval()
             else:
-                from picture_tool.operator_job import deployed_model_record
-
-                # Name the weights this job put on disk, so the inference
-                # station can tell whether *this* job's model is the one live.
-                deployed = (
-                    deployed_model_record(
-                        operator_handoff.inference_models_dir,
-                        operator_target.product,
-                        operator_target.area,
-                        operator_handoff.job_id,
-                    )
-                    if operator_handoff is not None
-                    else {}
-                )
-                self._publish_operator_status(
-                    state="deployed",
-                    message="模型訓練、驗證與部署已完成",
-                    progress=100,
-                    pending_count=0,
-                    **deployed,
+                outcome = self._publish_operator_outcome(
+                    operator_target,
+                    operator_handoff,
+                    cancel_requested=operator_was_cancelled,
+                    error_message=None,
                 )
             self._release_operator_training_lock()
             self._stop_operator_job_heartbeat()
             self._operator_handoff = None
             self._operator_cancel_requested = False
+        ended_cancelled = operator_was_cancelled and outcome not in _DEPLOYED_OUTCOMES
+        not_deployed = outcome == OUTCOME_NO_DEPLOY_RECORD
         self.log_message(
             "[INFO] Pipeline stopped at a safe point."
-            if operator_was_cancelled
+            if ended_cancelled
+            else f"[ERROR] {_NO_DEPLOY_RECORD_MESSAGE}"
+            if not_deployed
             else "[SUCCESS] Pipeline finished successfully."
         )
         self._reset_ui_state()
         if hasattr(self, "progress_bar"):
-            if not operator_was_cancelled:
+            if not ended_cancelled:
                 self.progress_bar.setValue(100)
             self.status_label.setText(
                 "Pipeline Stopped"
-                if operator_was_cancelled
+                if ended_cancelled
                 else "Pipeline Completed"
             )
         if hasattr(self, "training_metrics"):
@@ -1325,10 +1406,20 @@ class MainWindow(QMainWindow):
             self.config_panel.setEnabled(True)
             self.task_control.setEnabled(True)
             self.start_btn.setText("▶ RUN PIPELINE")
-            if operator_was_cancelled:
+            if ended_cancelled:
                 self.log_message("[INFO] Operator retraining stopped safely.")
                 if self._background_mode:
                     self._request_background_exit()
+            elif not_deployed:
+                if self._background_mode:
+                    self._request_background_exit()
+                else:
+                    QMessageBox.critical(
+                        self,
+                        "訓練未完成",
+                        f"{operator_target.product}/{operator_target.area} 未部署。\n\n"
+                        f"{_NO_DEPLOY_RECORD_MESSAGE}",
+                    )
             else:
                 acceptance_message = self._operator_completion_message(
                     operator_target, operator_handoff, stopped_for_approval
@@ -1351,20 +1442,18 @@ class MainWindow(QMainWindow):
         operator_target = self._operator_handoff_target
         operator_was_cancelled = self._operator_cancel_requested
         self._operator_handoff_target = None
+        operator_handoff = self._operator_handoff
         operator_message = _operator_error_message(message)
+        outcome: str | None = None
         if operator_target is not None:
-            self._publish_operator_status(
-                state=(
-                    "cancelled"
-                    if operator_was_cancelled
-                    else _operator_error_state(message)
-                ),
-                message=(
-                    "模型更新已停止"
-                    if operator_was_cancelled
-                    else operator_message.splitlines()[0]
-                ),
-                error="" if operator_was_cancelled else operator_message,
+            # A stop that came while deploy wrote files ends here too (the
+            # worker reports any requested stop as an error): the station
+            # decides whether this job deployed, not the error.
+            outcome = self._publish_operator_outcome(
+                operator_target,
+                operator_handoff,
+                cancel_requested=operator_was_cancelled,
+                error_message=message,
             )
             self._release_operator_training_lock()
             self._stop_operator_job_heartbeat()
@@ -1382,7 +1471,7 @@ class MainWindow(QMainWindow):
             self.start_btn.setText("▶ RUN PIPELINE")
             if self._background_mode:
                 self._request_background_exit()
-            elif not operator_was_cancelled:
+            elif outcome == OUTCOME_FAILED:
                 QMessageBox.critical(
                     self,
                     "訓練未完成",
@@ -1396,21 +1485,8 @@ class MainWindow(QMainWindow):
     def on_task_started(self, task_name: str):
         """Handle task start."""
         self._set_task_status(task_name, "Running...")
-        operator_states = {
-            "yolo_augmentation": ("preparing_dataset", "正在進行資料增強", 15),
-            "dataset_lint": ("preparing_dataset", "正在檢查訓練資料", 25),
-            "dataset_readiness": ("preparing_dataset", "正在檢查資料量", 20),
-            "dataset_splitter": ("preparing_dataset", "正在切分訓練資料", 30),
-            "yolo_train": ("training", "模型訓練中", 40),
-            "position_validation": ("evaluating", "正在驗證物件位置", 78),
-            "yolo_evaluation": ("evaluating", "正在驗證模型品質", 84),
-            "generate_report": ("evaluating", "正在產生訓練報告", 87),
-            "batch_inference": ("evaluating", "正在測試推論結果", 90),
-            "qc_summary": ("evaluating", "正在彙整品質報告", 93),
-            "deploy": ("deploying", "正在部署新模型", 95),
-        }
-        if task_name in operator_states:
-            state, message, progress = operator_states[task_name]
+        if task_name in OPERATOR_TASK_STATES:
+            state, message, progress = OPERATOR_TASK_STATES[task_name]
             self._publish_operator_status(
                 state=state,
                 message=message,
