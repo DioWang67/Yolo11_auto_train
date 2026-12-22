@@ -57,6 +57,15 @@ class Pipeline:
             dfs(t)
         return collected
 
+    def _requested_only(self, requested: Iterable[str]) -> Dict[str, Task]:
+        collected: Dict[str, Task] = {}
+        for name in requested:
+            task = self.tasks.get(name)
+            if not task:
+                raise ValueError(f"Unknown task requested or missing dependency: {name}")
+            collected[name] = task
+        return collected
+
     def _toposort(self, tasks: Dict[str, Task]) -> List[Task]:
         ordered: List[Task] = []
         temporary: Set[str] = set()
@@ -97,6 +106,7 @@ class Pipeline:
         args: Any,
         before_task: Optional[Callable[["Task", dict], dict]] = None,
         after_task: Optional[Callable[["Task", int, int], None]] = None,
+        include_dependencies: bool = True,
     ) -> None:
         """Resolve dependencies, topo-sort, and execute tasks with skip logic.
 
@@ -108,8 +118,12 @@ class Pipeline:
                 before each task.  May return a refreshed config dict.
             after_task: Optional ``(task, index, total) -> None`` hook called
                 after each task completes (including skipped tasks).
+            include_dependencies: ``False`` runs exactly the requested tasks.
+                Deploying an approved candidate needs this: ``deploy`` depends
+                on evaluation and training, and collecting them would train a
+                new model and deploy that instead of the approved one.
         """
-        collected = self._collect(requested)
+        collected = self._collect(requested) if include_dependencies else self._requested_only(requested)
         ordered = self._toposort(collected)
         self.logger.info(f"Resolved task order: {[t.name for t in ordered]}")
         force = bool(

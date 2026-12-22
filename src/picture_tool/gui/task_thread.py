@@ -56,12 +56,14 @@ class WorkerThread(QThread):
         config: dict,
         config_path: Optional[str] = None,
         product: Optional[str] = None,
+        include_dependencies: bool = True,
     ) -> None:
         super().__init__()
         self.tasks = list(tasks)
         self.config = copy.deepcopy(config)
         self.config_path = config_path
         self.product = product
+        self.include_dependencies = include_dependencies
         self._cancel_requested = False
         self.stop_event = threading.Event()
 
@@ -122,6 +124,7 @@ class WorkerThread(QThread):
                 stop_event=self.stop_event,
                 on_task_start=_on_task_start,
                 on_task_complete=_on_task_complete,
+                include_dependencies=self.include_dependencies,
             )
 
             if not self._cancel_requested:

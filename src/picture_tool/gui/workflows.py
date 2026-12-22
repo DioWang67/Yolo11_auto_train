@@ -44,6 +44,25 @@ TASK_DISPLAY_ORDER: tuple[str, ...] = (
 )
 
 
+TRAIN_AND_DEPLOY = "YOLO: train and deploy"
+#: A new-model job's first run: everything up to the deployment decision.
+TRAIN_AND_EVALUATE = "YOLO: train and evaluate"
+#: A new-model job's second run, after an engineer approved the candidate.
+#: Run without collecting dependencies (``deploy`` depends on training).
+DEPLOY_APPROVED_CANDIDATE = "YOLO: deploy approved candidate"
+
+_TRAIN_AND_EVALUATE_TASKS: tuple[str, ...] = (
+    "yolo_augmentation",
+    "dataset_lint",
+    "dataset_splitter",
+    "yolo_train",
+    "position_validation",
+    "yolo_evaluation",
+    "generate_report",
+    "batch_inference",
+    "qc_summary",
+)
+
 WORKFLOW_PRESETS: tuple[WorkflowPreset, ...] = (
     WorkflowPreset(
         name="YOLO: train and package",
@@ -51,24 +70,26 @@ WORKFLOW_PRESETS: tuple[WorkflowPreset, ...] = (
         description="Train YOLO and create a zip that can be dropped into inference models.",
     ),
     WorkflowPreset(
-        name="YOLO: train and deploy",
-        tasks=(
-            "yolo_augmentation",
-            "dataset_lint",
-            "dataset_splitter",
-            "yolo_train",
-            "position_validation",
-            "yolo_evaluation",
-            "generate_report",
-            "batch_inference",
-            "qc_summary",
-            "deploy",
-        ),
+        name=TRAIN_AND_DEPLOY,
+        tasks=(*_TRAIN_AND_EVALUATE_TASKS, "deploy"),
         description=(
             "Augment and lint data, split by source family, train, run position "
             "and detection validation, create reports, smoke-test inference, and "
             "deploy YOLO to yolo11_inference."
         ),
+    ),
+    WorkflowPreset(
+        name=TRAIN_AND_EVALUATE,
+        tasks=_TRAIN_AND_EVALUATE_TASKS,
+        description=(
+            "Everything 'train and deploy' does except deploying: the result waits "
+            "for an engineer's approval."
+        ),
+    ),
+    WorkflowPreset(
+        name=DEPLOY_APPROVED_CANDIDATE,
+        tasks=("deploy",),
+        description="Deploy the approved, already evaluated weights without retraining.",
     ),
     WorkflowPreset(
         name="YOLO: train only",

@@ -232,6 +232,7 @@ def run_pipeline(
     on_task_start=None,
     on_task_complete=None,
     reload_config: bool = True,
+    include_dependencies: bool = True,
 ):
     """Execute tasks through the shared CLI/GUI pipeline path.
 
@@ -244,6 +245,8 @@ def run_pipeline(
         on_task_start: Optional callback receiving the task object.
         on_task_complete: Optional callback receiving ``task, index, total``.
         reload_config: Whether to hot-reload ``args.config`` before each task.
+        include_dependencies: ``False`` runs exactly ``tasks`` (see
+            :meth:`Pipeline.run`).
     """
     validate_config_schema(config, logger=logger, strict=False)
 
@@ -281,6 +284,7 @@ def run_pipeline(
         args,
         before_task=_before_task,
         after_task=_after_task,
+        include_dependencies=include_dependencies,
     )
 
 

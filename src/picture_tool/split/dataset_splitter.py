@@ -4,6 +4,7 @@ import json
 import random
 import re
 import shutil
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -94,6 +95,46 @@ def _flatten_groups(
 
 PROVENANCE_FILENAME = "training_provenance.json"
 PROVENANCE_SCHEMA_VERSION = 1
+
+
+@dataclass(frozen=True)
+class SourceCount:
+    """The images in one split and the original photos behind them."""
+
+    images: int
+    originals: int
+
+
+def split_source_counts(dataset_dir: Path) -> dict[str, SourceCount]:
+    """Images and original photos per split, read from the split's provenance.
+
+    Originals are the families :func:`_source_group_key` keeps in one split,
+    so an augmented copy never counts as separate evidence. Empty when the
+    record is missing or has an unreadable row: a partial count would misstate
+    the evidence, so the caller says the count is unknown instead.
+    """
+    try:
+        payload = json.loads(
+            (Path(dataset_dir) / PROVENANCE_FILENAME).read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    rows = payload.get("images") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return {}
+    images: dict[str, int] = {}
+    families: dict[str, set[str]] = {}
+    for row in rows:
+        split = row.get("split") if isinstance(row, dict) else None
+        name = row.get("file_name") if isinstance(row, dict) else None
+        if not split or not name:
+            return {}
+        images[split] = images.get(split, 0) + 1
+        families.setdefault(split, set()).add(_source_group_key(Path(str(name))))
+    return {
+        split: SourceCount(images=count, originals=len(families[split]))
+        for split, count in images.items()
+    }
 
 
 def _review_sample_id(image_path: Path) -> str:
