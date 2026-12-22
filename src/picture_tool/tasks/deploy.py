@@ -93,6 +93,10 @@ class ConcurrentStationConfigChangeError(RuntimeError):
     """Raised when station settings change during a deployment gate."""
 
 
+class DeploymentCancelledError(RuntimeError):
+    """Raised when a stop was requested before anything was written to the station."""
+
+
 class ColorRevisionPublicationLockTimeoutError(TimeoutError):
     """Raised when color activation blocks final model publication."""
 
@@ -1903,6 +1907,14 @@ def run_deploy(config: dict, args: Any) -> None:
             station_config_path,
             station_config_snapshot.identity,
         )
+
+        # deploy runs last, so the pipeline's between-task stop check never
+        # comes after it. A stop that arrived while the gates ran still keeps
+        # the station as it is; once files are written the transaction runs
+        # to its end and the job reads as deployed.
+        stop_event = getattr(args, "stop_event", None)
+        if stop_event is not None and stop_event.is_set():
+            raise DeploymentCancelledError("收到停止要求，尚未寫入站點，未部署")
 
         transaction = _DeploymentTransaction(dest_dir)
 

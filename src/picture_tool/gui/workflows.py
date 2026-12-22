@@ -32,7 +32,6 @@ TASK_DISPLAY_ORDER: tuple[str, ...] = (
     "yolo_evaluation",
     "position_validation",
     "artifact_bundle",
-    "deploy",
     "anomalib_train",
     "anomalib_package",
     "batch_inference",
@@ -41,7 +40,29 @@ TASK_DISPLAY_ORDER: tuple[str, ...] = (
     "color_verification",
     "qc_summary",
     "generate_report",
+    # Last: tasks with no dependency between them run in this order, and the
+    # smoke inference, QC and report must be able to stop a deploy. Before
+    # 0.7.1 a retrain deployed first, so a failure after it left the station
+    # changed and the job marked failed.
+    "deploy",
 )
+
+#: What an operator job reports to the inference station when a task starts:
+#: ``task -> (state, message, progress %)``. The percentages follow the order
+#: the tasks actually run in (tests/test_workflow_task_order.py).
+OPERATOR_TASK_STATES: dict[str, tuple[str, str, int]] = {
+    "dataset_lint": ("preparing_dataset", "正在檢查訓練資料", 15),
+    "yolo_augmentation": ("preparing_dataset", "正在進行資料增強", 20),
+    "dataset_readiness": ("preparing_dataset", "正在檢查資料量", 25),
+    "dataset_splitter": ("preparing_dataset", "正在切分訓練資料", 30),
+    "yolo_train": ("training", "模型訓練中", 40),
+    "yolo_evaluation": ("evaluating", "正在驗證模型品質", 78),
+    "position_validation": ("evaluating", "正在驗證物件位置", 84),
+    "batch_inference": ("evaluating", "正在測試推論結果", 88),
+    "qc_summary": ("evaluating", "正在彙整品質報告", 91),
+    "generate_report": ("evaluating", "正在產生訓練報告", 93),
+    "deploy": ("deploying", "正在部署新模型", 95),
+}
 
 
 TRAIN_AND_DEPLOY = "YOLO: train and deploy"

@@ -59,3 +59,74 @@ def test_background_worker_marks_an_unreadable_job_failed_and_exits_non_zero(gui
     assert status["message"]
     assert "schema" in status["error"].lower()
     assert exits == [1]
+
+
+# -- the job's last state follows the station (0.7.1) -----------------------------------
+
+SHA = "b" * 64
+
+
+def _job_on_the_line(tmp_path: Path, gui, *, deployed_by_this_job: bool):
+    """Put ``gui`` mid-way through an operator job for Cable1/A, job ``job-2``."""
+    from types import SimpleNamespace
+
+    import yaml
+
+    job_dir = tmp_path / "data" / ".operator_handoff" / "jobs" / "job-2"
+    job_dir.mkdir(parents=True)
+    status_path = job_dir / "status.json"
+    status_path.write_text(
+        json.dumps({"schema_version": 1, "job_id": "job-2", "state": "deploying"}), encoding="utf-8"
+    )
+    models = tmp_path / "models"
+    if deployed_by_this_job:
+        station = models / "Cable1" / "A" / "yolo"
+        station.mkdir(parents=True)
+        (station / "deployment_manifest.yaml").write_text(
+            yaml.safe_dump({"training_job_id": "job-2", "deployed_version": "1.0.8", "weight_sha256": SHA}),
+            encoding="utf-8",
+        )
+    gui._operator_handoff_target = SimpleNamespace(product="Cable1", area="A")
+    gui._operator_handoff = SimpleNamespace(status_path=status_path, inference_models_dir=models, job_id="job-2")
+    gui._background_mode = True
+    return status_path
+
+
+def test_a_stop_during_the_deployment_still_reads_deployed(gui, tmp_path, monkeypatch):
+    """The worker reports any requested stop as an error, even after deploy wrote the station."""
+    status_path = _job_on_the_line(tmp_path, gui, deployed_by_this_job=True)
+    gui._operator_cancel_requested = True
+    monkeypatch.setattr(gui, "_request_background_exit", lambda exit_code=0: None)
+
+    gui.on_pipeline_error("Training was stopped before deployment completed.")
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["state"] == "deployed"
+    assert status["deployed_version"] == "1.0.8"
+    assert "已在寫入站點" in status["message"]
+
+
+def test_a_clean_run_without_this_jobs_deployment_reads_failed(gui, tmp_path, monkeypatch):
+    status_path = _job_on_the_line(tmp_path, gui, deployed_by_this_job=False)
+    gui._operator_cancel_requested = False
+    monkeypatch.setattr(gui, "_request_background_exit", lambda exit_code=0: None)
+
+    gui.on_pipeline_finished()
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["state"] == "failed"
+    assert status["error"] == "部署沒有留下屬於本工作的紀錄"
+
+
+def test_a_failed_retry_is_not_credited_with_an_earlier_runs_deployment(gui, tmp_path, monkeypatch):
+    """Review finding 12-22: the same job's manifest from an earlier run stayed on the station."""
+    status_path = _job_on_the_line(tmp_path, gui, deployed_by_this_job=True)
+    gui._remember_deployment_at_start(gui._operator_handoff_target, gui._operator_handoff)
+    gui._operator_cancel_requested = False
+    monkeypatch.setattr(gui, "_request_background_exit", lambda exit_code=0: None)
+
+    gui.on_pipeline_error("batch_inference failed: weights not found")
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["state"] == "failed"
+    assert "batch_inference" in status["error"]
