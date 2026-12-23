@@ -130,3 +130,58 @@ def test_a_failed_retry_is_not_credited_with_an_earlier_runs_deployment(gui, tmp
     status = json.loads(status_path.read_text(encoding="utf-8"))
     assert status["state"] == "failed"
     assert "batch_inference" in status["error"]
+
+
+# -- an operator job runs on a frozen config (no hot reload) -------------------------
+
+
+def _capture_start(gui, monkeypatch, tmp_path):
+    from picture_tool.pipeline import preflight
+
+    original = tmp_path / "default_pipeline.yaml"
+    original.write_text("yolo_training: {}\n", encoding="utf-8")
+    monkeypatch.setattr(preflight.PreflightChecker, "run", lambda self, tasks, config: [])
+    monkeypatch.setattr(gui.task_control, "get_selected_tasks", lambda: ["deploy"])
+    monkeypatch.setattr(gui.config_panel, "get_product_override", lambda: "Cable1,A")
+    monkeypatch.setattr(gui.config_panel, "get_config_path", lambda: str(original))
+    captured: dict = {}
+
+    def fake_start(tasks, config_override_path=None, product_override=None, include_dependencies=True, reload_config=True):
+        captured.update(config_path=config_override_path, reload_config=reload_config)
+
+    monkeypatch.setattr(gui.manager, "start_pipeline", fake_start)
+    gui.manager.update_config({"yolo_training": {"deploy": {"enabled": True, "operator_job": True}}})
+    return original, captured
+
+
+def test_operator_start_freezes_config_and_disables_reload(gui, tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+
+    import yaml
+
+    original, captured = _capture_start(gui, monkeypatch, tmp_path)
+    job_dir = tmp_path / "data" / ".operator_handoff" / "jobs" / "job-3"
+    job_dir.mkdir(parents=True)
+    status_path = job_dir / "status.json"
+    status_path.write_text(json.dumps({"schema_version": 1, "job_id": "job-3", "state": "training"}), encoding="utf-8")
+    gui._operator_handoff_target = SimpleNamespace(product="Cable1", area="A")
+    gui._operator_handoff = SimpleNamespace(path=job_dir / "handoff.json", status_path=status_path, job_id="job-3")
+
+    assert gui.start_pipeline() is True
+
+    frozen = job_dir / "pipeline_config.yaml"
+    assert yaml.safe_load(frozen.read_text(encoding="utf-8")) == gui.manager.config
+    assert captured == {"config_path": str(frozen), "reload_config": False}
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["pipeline_config_sha256"] == hashlib.sha256(frozen.read_bytes()).hexdigest()
+    assert status["state"] == "training"
+
+
+def test_engineering_start_keeps_hot_reload(gui, tmp_path, monkeypatch):
+    original, captured = _capture_start(gui, monkeypatch, tmp_path)
+    gui._operator_handoff_target = None
+
+    assert gui.start_pipeline() is True
+
+    assert captured == {"config_path": str(original), "reload_config": True}

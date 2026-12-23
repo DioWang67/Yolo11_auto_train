@@ -54,7 +54,7 @@ graph LR
 | 合約 | 方向 | 訓練端 | 推論端 |
 |---|---|---|---|
 | **`workspace.yaml`**：跨專案路徑 | 雙方各自解析 | `workspace_paths.py` | `core/workspace.py` |
-| **操作員交接**：`data/.operator_handoff/jobs/<job_id>/handoff.json`（schema 1–6）；`new_model` 工作（`job_kind`，需 schema 6）放在 `data/new_models/<job_id>/.operator_handoff/jobs/<job_id>/` | 推論寫，訓練讀 | `gui/operator_handoff.py` | `tools/export_review_dataset.py::export_operator_handoff`；新模型：`core/services/new_model_job.py` |
+| **操作員交接**：`data/.operator_handoff/jobs/<job_id>/handoff.json`（schema 1–7；schema 7 起，站上已有設定的 target 帶 `station_rules`：產線規則與指紋，見 §7.2）；`new_model` 工作（`job_kind`，需 schema ≥ 6）放在 `data/new_models/<job_id>/.operator_handoff/jobs/<job_id>/` | 推論寫，訓練讀 | `gui/operator_handoff.py` | `tools/export_review_dataset.py::export_operator_handoff`；新模型：`core/services/new_model_job.py` |
 | **工作狀態**：同目錄的 `status.json`；部署完成時另記 `deployed_version`、`deployed_weight_sha256`（只在站點 `deployment_manifest.yaml` 的 `training_job_id` 就是這筆工作時）；新模型工作評估通過時記 `candidate`（`weights`、`weights_sha256`、`run_dir`、`report`、`evaluation`） | 推論建立工作時寫初始狀態；之後只有訓練端寫入（訓練行程，或接手前就停下時的啟動器，見 §6 的狀態說明） | `operator_job.py`（`deployed_model_record`） | `app/gui/model_update_status_dialog.py` 讀取 |
 | **控制請求**：同目錄的 `control.json`；`action` 為 `cancel`、`approve_deploy`（含 `approved_weight_sha256`）或 `decline_deploy` | 推論寫，訓練讀 | `operator_job.refresh_operator_job_lease`（取消）、`operator_approval.read_deploy_approval`（同意） | `tools/operator_job_control.py` |
 | **啟動訓練**：`open_operator_training.bat <handoff> --background`；`--open` 開工具；`--label <request.json>` 替「新模型」頁開 LabelImg | 推論啟動訓練端行程 | `gui/app.py`、`annotate.py` | `app/gui/training_launcher.py` |
@@ -76,7 +76,7 @@ Workspace 層的 CI 會驗證幾件事：兩邊對 `workspace.yaml` 的解析結
 3. 舊版相鄰目錄布局：`Yolo11_auto_train` 和 `yolo11_inference` 放在同一層。
 4. 以上都找不到時，拋出 `WorkspaceConfigurationError`。
 
-只有 autotrain、`runtime_pair_deployment`、`gui/operator_handoff`（schema 6）用到 `WorkspacePaths`。
+只有 autotrain、`runtime_pair_deployment`、`gui/operator_handoff`（schema ≥ 6）用到 `WorkspacePaths`。
 pipeline 和 deploy 的 `inference_models_dir` 則寫死在設定檔裡（`../yolo11_inference/models`），**以目前工作目錄為基準解析**，不經過 `workspace.yaml`。
 
 ---
@@ -147,7 +147,7 @@ picture-tool-pipeline describe yolo_train
 - **依賴**：**只有程式碼裡的 `Task.dependencies` 算數**。YAML `pipeline.tasks[].dependencies` 不會被任何程式讀取。
 - **執行**（`Pipeline.run`）：
   1. DFS 補齊依賴並做拓撲排序。
-  2. 每個任務執行前跑一個 before-task hook：如果設定檔 mtime 有變就熱重載 → 重新做 schema 驗證 → 套用 CLI／GUI 覆寫與 `path_resolver` → 自動選擇 device。
+  2. 每個任務執行前跑一個 before-task hook：如果設定檔 mtime 有變就熱重載 → 重新做 schema 驗證 → 套用 CLI／GUI 覆寫與 `path_resolver` → 自動選擇 device。操作員工作（補訓、新模型）以 `reload_config=False` 執行，不熱重載（§6 步驟 8）。
   3. 呼叫 `skip_fn`；有回傳原因就跳過。
   4. 執行 `run`；拋出例外時，後續任務全部中止。
 - **停止**：`args.stop_event` 在任務之間檢查一次；YOLO 訓練另外在 epoch／batch 結束時檢查。
@@ -190,7 +190,7 @@ picture-tool-pipeline describe yolo_train
 
 - `config_loader.load_config`：**檔案不存在時會靜默改用**套件內建的 `picture_tool/resources/default_pipeline.yaml`。
 - `config_validation`：Pydantic v2，非 strict 模式，**只記警告**，不回填預設值。
-- 設定檔的選擇方式：GUI 和 autotrain 用 `configs/<product 小寫>_pipeline.yaml`，找不到時退回 `configs/default_pipeline.yaml`。
+- 設定檔的選擇方式：GUI 和 autotrain 用 `configs/<product 小寫>_pipeline.yaml`，找不到時退回 `configs/default_pipeline.yaml`。補訓時這份設定只提供訓練參數：類別取自交接檔（站上模型），檢測規則取自站上（§7.2）。
 - `configs/autonomous_training.yaml` 是 autotrain 的開關，預設 `enabled: false`。
 
 ---
@@ -259,13 +259,13 @@ sequenceDiagram
 | 步驟 | 負責模組 | 重點 |
 |---|---|---|
 | 1. 推論端建立工作 | 推論 `tools/export_review_dataset.py`；新模型是 `core/services/new_model_job.py` | 資料寫進訓練端的 `data/<P>/<A>/`，工作檔寫在 `data/.operator_handoff/jobs/<job_id>/`。`new_model` 工作的資料與工作檔都在 `data/new_models/<job_id>/` 底下（工作檔在 `.operator_handoff/jobs/<job_id>/`），送出前已在推論端標註完畢 |
-| 2. 驗證交接 | `gui/operator_handoff.load_operator_handoff` | schema 1–6。schema 6 要求四個路徑都和 `workspace.yaml` 一致；樣本 ID 會和 manifest 對帳；類別 schema 的 sha256 必須相符；只能有一個 target |
+| 2. 驗證交接 | `gui/operator_handoff.load_operator_handoff` | schema 1–7。schema ≥ 6 要求四個路徑都和 `workspace.yaml` 一致；target 帶 `station_rules` 時重算指紋（`station_rules.rules_sha256`），不符就拒絕；樣本 ID 會和 manifest 對帳；類別 schema 的 sha256 必須相符；只能有一個 target |
 | 3. 操作員介面 | `gui/main_window._set_operator_mode` | 隱藏工程功能，只在有待標註案例時顯示標註分頁。**訓練 GUI 本身沒有 PIN**，PIN 在推論端 |
 | 4. 補標 | `pending_annotations.configure_pending_job_workspace`、`gui/labelimg_launcher.py` | 只複製這個 job 的待標註影像，檔名加上工作前綴（`1-補框`、`2-刪錯框`、`3-改類別`、`4-調整框`、`5-待確認`）。前綴是本模組加的，不是 LabelImg 的功能 |
 | 5. 晉升標註 | `pending_annotations.promote_completed_pending` | 先驗證**全部**列：任一張不合法，這一輪就不加入任何資料。通過後以原子寫入複製進 `raw/`、改寫 manifest，最後清掉待標註的證據 |
 | 6. 鎖與快照 | `operator_job.acquire_target_training_lock`、`operator_handoff.materialize_job_dataset_snapshot` | 每個 `<P>--<A>` 一把鎖。資料複製進 job 專屬的 `dataset/`，並做衝突與重複分析，有衝突就停 |
-| 7. 改寫設定 | `operator_handoff.apply_handoff_to_config` | 只用不改色的增強；val ≥ 5、test ≥ 10；以部署中的 `.pt` 做 fine-tune（sha256 必須和 manifest 一致）；加上各道 Gate 門檻（§7.1）。**`new_model`**：從 `./models/yolo11n.pt` 開始，用 `train/finetune_recipe.apply_fresh_training`（不凍結、Ultralytics 預設學習率）；不強制任何 sample 進 train；類別名稱以 handoff 為準；站點已啟用位置檢測時在訓練前就拒絕（`new_model_preflight_failed`）；站上沒有設定的新產品，產生只做數量檢查的 runtime 設定，預期項目由標註推算；中斷後重試從訓練專案的 `runs/` 找回進度 |
-| 8. 執行 | `gui/pipeline_manager.py` → `gui/task_thread.WorkerThread` | QThread 內執行 `run_pipeline`。GUI 只負責把任務名稱對應成狀態與進度 |
+| 7. 改寫設定 | `operator_handoff.apply_handoff_to_config` | 只用不改色的增強；val ≥ 5、test ≥ 10；以部署中的 `.pt` 做 fine-tune（sha256 必須和 manifest 一致）；加上各道 Gate 門檻（§7.1）。**`new_model`**：從 `./models/yolo11n.pt` 開始，用 `train/finetune_recipe.apply_fresh_training`（不凍結、Ultralytics 預設學習率）；不強制任何 sample 進 train；類別名稱以 handoff 為準；站點已啟用位置檢測時在訓練前就拒絕（`new_model_preflight_failed`）；站上沒有設定的新產品，產生只做數量檢查的 runtime 設定，預期項目由標註推算；中斷後重試從訓練專案的 `runs/` 找回進度。**補訓與既有產品的新模型**（訓練 0.8.0 起）：類別一律取交接檔（站上模型的類別合約），不再和設定檔的 `class_names` 比對；站上已有設定時必須帶 `station_rules`，否則在訓練前以 `station_rules_missing` 拒絕；`deploy.station_rules`／`deploy.operator_job` 交給 deploy；評估 conf 取產線規則的 `conf_thres` |
+| 8. 執行 | `gui/pipeline_manager.py` → `gui/task_thread.WorkerThread` | QThread 內執行 `run_pipeline`。GUI 只負責把任務名稱對應成狀態與進度。操作員工作先把準備好的設定寫成 `jobs/<id>/pipeline_config.yaml`（sha256 記在 `status.json` 的 `pipeline_config_sha256`），以 `reload_config=False` 執行，途中改原始 YAML 不影響這個工作 |
 | 9. 結束 | `main_window.on_pipeline_finished/error` | 寫入最終狀態、釋放鎖、顯示 `operator_acceptance` 摘要；背景模式下直接結束行程 |
 
 **`status.json` 的狀態**：`queued` → `waiting_annotation` → `preparing_dataset` → `training` → `evaluating` → `deploying` → `deployed`。
@@ -303,7 +303,7 @@ sequenceDiagram
 
 | # | Gate | 證據檔 | 現場（操作員）設定 |
 |---|---|---|---|
-| 1 | **評估 Gate**：新舊模型在同一個 test split 上比較 | `<run>/evaluation_gate.json`（`eval/yolo_evaluator.py`） | P ≥ 0.80、R ≥ 0.90、mAP50 ≥ 0.80、mAP50-95 ≥ 0.50；比部署中的模型最多退步 0.02；conf 0.40。`new_model` 工作在站上沒有部署中模型時只套用絕對門檻；有部署中模型時照樣要比 |
+| 1 | **評估 Gate**：新舊模型在同一個 test split 上比較 | `<run>/evaluation_gate.json`（`eval/yolo_evaluator.py`） | P ≥ 0.80、R ≥ 0.90、mAP50 ≥ 0.80、mAP50-95 ≥ 0.50；比部署中的模型最多退步 0.02；conf 取產線規則的 `conf_thres`（沒有規則時 0.40）。`new_model` 工作在站上沒有部署中模型時只套用絕對門檻；有部署中模型時照樣要比 |
 | 2 | **位置 Gate**：golden OK／NG 影像的離線位置檢查 | `<run>/position_gate.json`（`position/position_gate.py`） | OK 樣本 ≥ 10、誤殺率 ≤ 0.5%、退步 ≤ 0.01；校正影像不得出現在 golden set（以 sha256 比對） |
 | 3 | **Runtime 溯源**：ONNX 和 PT 的 sha256 必須與 `runtime_export_manifest.json` 一致 | 同左 | 一律檢查 |
 | 4 | **ONNX／PT 數值等價**：同一個隨機張量分別跑兩個模型，比較輸出 | 內嵌在 manifest 的 `runtime_pair_verification` | rtol／atol 都是 1e-3 |
@@ -316,7 +316,7 @@ sequenceDiagram
 
 1. **準備**：解析目標與路徑，找到 run 目錄，必要時補做 ONNX 匯出，載入並複核 Gate 1–4 的證據。
 2. **取鎖**：建立 `yolo/weights/`，取得站點鎖 `.deploy.lock/`（mkdir 鎖，推論端的設定編輯器和版本切換也用同一把）。
-3. **決定版本與設定**：版本名稱為 `<P>_<A>_v<x.y.z>_<YYYYMMDD>.<ext>`。合併設定時保留**站點專屬欄位**（相機、顏色等），並決定位置契約要驗證、保留或停用。
+3. **決定版本與設定**：版本名稱為 `<P>_<A>_v<x.y.z>_<YYYYMMDD>.<ext>`。設定的底稿（`_compose_deploy_config`）：操作員工作而交接檔帶 `station_rules` 時，以**產線規則**為底，只換 `MODEL_OWNED_FIELDS`（weights、model_version、imgsz、current_product、current_area、position_config，取自訓練輸出，沒有就刪），顏色判斷也用這份；操作員工作、站上已有設定卻沒有規則時拒絕（`station_rules_missing`）；其他情況（工程部署、新產品）以訓練輸出的 `detection_config.yaml` 為底。之後保留**站點專屬欄位**（相機、顏色等），並決定位置契約要驗證、保留或停用。`detection_config.yaml` 本身不改，位置 Gate 會比對它的雜湊。
 4. **驗收 Gate**（Gate 5）：以子行程呼叫推論端的 headless runner。
 5. **開啟交易並寫入權重**：寫入版本化權重、成對 `.training.pt`、別名（`best.onnx` 等）與顏色檔，每個檔案都以「temp 檔＋replace」寫入，並記錄在 rollback journal。
 6. **寫入證據與 manifest**：取得 `deployment-publication.lock`，複核驗收報告與顏色修訂，再寫入 `versions/` 證據、`deployment_manifest.yaml` 和權重旁的 `.manifest.yaml`。
@@ -493,7 +493,7 @@ GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，LabelI
 | 中 | **autotrain 單一實例只保護 `run`**：手動執行的 `cycle`、`collect`、`select` 不取鎖，可能和排程中的 `run` 重複 resume 同一個 cycle | `autotrain/cli.py:85-164`；`runner.py:155-168` |
 | 中 | **autotrain 的寫入防護比文件說的窄**：pool、datasets、registry、labeling、inbox、golden 都直接 `mkdir`／寫入，沒有經過 `assert_not_production`；它們安全，是因為路徑由 `training_data` 推導而來。`golden *` 指令在功能關閉時仍會寫檔 | `autotrain/paths.py:122-147` 和各 store |
 | 中 | **背景模式可能卡住**：LabelImg 關閉時若標註還沒完成，隱藏的訓練行程會繼續送心跳，但不會再開啟 LabelImg；推論端在心跳存活期間不允許 resume，只能取消 | `gui/annotation_panel.py`、`gui/main_window.py` |
-| 低 | 設定熱重載可能在執行中用磁碟上的 YAML 取代已經套用 handoff 的設定（只要那個檔案的 mtime 改變） | `main_pipeline.py:261-271`；`config_loader.py:61-96` |
+| 低 | 工程模式的設定熱重載可能在執行中用磁碟上的 YAML 取代記憶體裡的設定（只要那個檔案的 mtime 改變）。操作員工作已不受影響（訓練 0.8.0 起凍結設定、`reload_config=False`） | `main_pipeline.py:261-271`；`config_loader.py:61-96` |
 | 低 | 部署中送出的取消請求擋不下發布，狀態卻回報 `cancelled` | `gui/task_thread.py:127-133` |
 | 低 | Preflight 的 SAM 檢查讀的是 `color_inspection.sam_checkpoint`，實際設定鍵是 `sam.checkpoint`，所以這項檢查永遠不會觸發 | `pipeline/preflight.py:231` |
 | 低 | `report_generator` 複製的圖檔名稱是舊版 Ultralytics 的（`PR_curve.png`），新版改叫 `BoxPR_curve.png`，所以這四張圖不會被複製 | `report/report_generator.py:73-81` |

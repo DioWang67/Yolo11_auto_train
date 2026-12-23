@@ -22,6 +22,7 @@ from picture_tool.runtime_pair_deployment import (
     NumericalComparison,
     PairVerification,
 )
+from picture_tool.station_rules import rules_sha256
 from picture_tool.tasks.deploy import _run_model_acceptance_gate, run_deploy
 
 
@@ -2081,3 +2082,158 @@ def test_rollback_evidence_cleanup_failure_does_not_mask_primary_error(
     assert len(list(station_dir.glob(".deploy-rollback-*"))) == 1
     assert "rollback completed; evidence cleanup was deferred" in caplog.text
     assert "simulated rollback cleanup denial" in caplog.text
+
+
+# -- deploying on the production rules a station sends (schema 7) -----------------
+
+_PRODUCTION_RULES = {
+    "weights": "models/Cable1/A/yolo/weights/old.onnx",
+    "model_version": "1.0.6",
+    "conf_thres": 0.4,
+    "exposure_time": 1000,
+    "enable_color_check": False,
+    "pipeline": ["color_check", "cross_class_duplicate_filter", "count_check", "save_results"],
+    "steps": {
+        "count_check": {"strict": True},
+        "cross_class_duplicate_filter": {"enabled": True, "mode": "suppress"},
+    },
+}
+_PIPELINE_DETECTION_CONFIG = {
+    "weights": "best.pt",
+    "conf_thres": 0.25,
+    "enable_color_check": False,
+    "pipeline": ["count_check", "sequence_check", "save_results"],
+    "steps": {"count_check": {"strict": True}, "sequence_check": {"expected": ["Red", "Green"]}},
+}
+
+
+def _rules_deploy_fixture(tmp_path: Path, *, rules: dict | None, live: dict | None):
+    inference_project_root = tmp_path / "inference"
+    inference_models_dir = inference_project_root / "models"
+    config, run_dir = _write_pt_deploy_fixture(
+        tmp_path,
+        inference_models_dir=inference_models_dir,
+        inference_project_root=inference_project_root,
+    )
+    (run_dir / "detection_config.yaml").write_text(yaml.safe_dump(_PIPELINE_DETECTION_CONFIG), encoding="utf-8")
+    deploy = config["yolo_training"]["deploy"]
+    deploy["operator_job"] = True
+    if rules is not None:
+        deploy["station_rules"] = {"source": "release:inspection-v1.0.10/r1", "sha256": rules_sha256(rules), "config": rules}
+    station_config = inference_models_dir / "Cable1" / "A" / "yolo" / "config.yaml"
+    if live is not None:
+        station_config.parent.mkdir(parents=True)
+        station_config.write_text(yaml.safe_dump(live), encoding="utf-8")
+    return config, run_dir, station_config
+
+
+def _capture_candidate(monkeypatch: pytest.MonkeyPatch) -> dict:
+    captured: dict = {}
+
+    def fake_acceptance_gate(**kwargs):
+        captured.update(kwargs["candidate_config"])
+        return {"passed": True, "candidate": {"sha256": _sha256(kwargs["candidate_weight"])}}, None
+
+    monkeypatch.setattr(deploy_module, "_run_model_acceptance_gate", fake_acceptance_gate)
+    return captured
+
+
+def test_rules_base_keeps_production_rules_and_station_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    live = {**_PRODUCTION_RULES, "exposure_time": 2222, "steps": {"cross_class_duplicate_filter": {"mode": "report_only"}}}
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=_PRODUCTION_RULES, live=live)
+    captured = _capture_candidate(monkeypatch)
+
+    run_deploy(config, SimpleNamespace())
+
+    deployed = yaml.safe_load(station_config.read_text(encoding="utf-8"))
+    snapshot_path = station_config.parent / yaml.safe_load(
+        (station_config.parent / "deployment_manifest.yaml").read_text(encoding="utf-8")
+    )["config_snapshot"]
+    snapshot = yaml.safe_load(snapshot_path.read_text(encoding="utf-8"))
+    for published in (deployed, snapshot, captured):
+        assert published["steps"]["cross_class_duplicate_filter"]["mode"] == "suppress"
+        assert "cross_class_duplicate_filter" in published["pipeline"]
+        assert published["conf_thres"] == 0.4
+    assert deployed["exposure_time"] == 2222
+    assert "model_version" not in deployed
+    assert deployed["weights"] != _PRODUCTION_RULES["weights"]
+
+
+def test_rules_base_does_not_import_fields_missing_from_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=_PRODUCTION_RULES, live=_PRODUCTION_RULES)
+    _capture_candidate(monkeypatch)
+
+    run_deploy(config, SimpleNamespace())
+
+    deployed = yaml.safe_load(station_config.read_text(encoding="utf-8"))
+    assert "sequence_check" not in deployed["steps"]
+    assert "sequence_check" not in deployed["pipeline"]
+
+
+def test_rules_without_colour_check_need_no_colour_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, run_dir, station_config = _rules_deploy_fixture(tmp_path, rules=_PRODUCTION_RULES, live=_PRODUCTION_RULES)
+    # The pipeline presets turn a stats colour check on; this station runs none.
+    detection = {**_PIPELINE_DETECTION_CONFIG, "enable_color_check": True, "color_checker_type": "stats", "color_model_path": "color_stats.json"}
+    (run_dir / "detection_config.yaml").write_text(yaml.safe_dump(detection), encoding="utf-8")
+    (run_dir / "color_stats.json").write_text('{"Red": {"mean": [1, 2, 3]}}', encoding="utf-8")
+    _capture_candidate(monkeypatch)
+
+    run_deploy(config, SimpleNamespace())
+
+    assert yaml.safe_load(station_config.read_text(encoding="utf-8"))["enable_color_check"] is False
+
+
+def test_rules_checksum_mismatch_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=_PRODUCTION_RULES, live=_PRODUCTION_RULES)
+    config["yolo_training"]["deploy"]["station_rules"]["sha256"] = rules_sha256({"conf_thres": 0.9})
+    before = station_config.read_bytes()
+    _capture_candidate(monkeypatch)
+
+    with pytest.raises(ValueError, match="station_rules"):
+        run_deploy(config, SimpleNamespace())
+
+    assert station_config.read_bytes() == before
+    assert not (station_config.parent / "deployment_manifest.yaml").exists()
+
+
+def test_operator_deploy_without_rules_refuses_existing_station(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=None, live=_PRODUCTION_RULES)
+    before = station_config.read_bytes()
+    _capture_candidate(monkeypatch)
+
+    with pytest.raises(ValueError, match="station_rules_missing"):
+        run_deploy(config, SimpleNamespace())
+
+    assert station_config.read_bytes() == before
+
+
+def test_engineering_deploy_keeps_detection_config_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=None, live=_PRODUCTION_RULES)
+    del config["yolo_training"]["deploy"]["operator_job"]
+    _capture_candidate(monkeypatch)
+
+    run_deploy(config, SimpleNamespace())
+
+    deployed = yaml.safe_load(station_config.read_text(encoding="utf-8"))
+    assert deployed["conf_thres"] == 0.25
+    assert "sequence_check" in deployed["steps"]
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        {"current_product": "Other"},
+        {"current_area": "B"},
+        {"expected_items": {"Other": {"A": ["Red"]}}},
+    ],
+)
+def test_rules_for_another_product_or_area_write_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: dict) -> None:
+    rules = {**_PRODUCTION_RULES, "current_product": "Cable1", "current_area": "A", **mismatch}
+    config, _, station_config = _rules_deploy_fixture(tmp_path, rules=rules, live=_PRODUCTION_RULES)
+    before = station_config.read_bytes()
+    _capture_candidate(monkeypatch)
+
+    with pytest.raises(ValueError, match="station_rules"):
+        run_deploy(config, SimpleNamespace())
+
+    assert station_config.read_bytes() == before

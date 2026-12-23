@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import yaml
 from picture_tool.gui.theme import (
@@ -129,9 +130,31 @@ def _operator_epoch_status(message: str) -> tuple[str, int] | None:
     return f"模型訓練中：Epoch {epoch}/{total}", overall_progress
 
 
+#: Refusals before training that someone must fix on the inspection side first.
+_RESUBMIT_MESSAGES = (
+    (
+        "position_setting_missing",
+        "站上這個產品沒有位置檢測設定，因此尚未開始訓練。\n"
+        "請工程人員在工程頁關閉位置檢測後，重新送出補訓。",
+    ),
+    (
+        "station_rules_missing",
+        "站上已有這個產品的設定，但這份補訓沒有帶產線規則，因此尚未開始訓練。\n"
+        "請在檢測端重新送出這份補訓。",
+    ),
+)
+
+
+def _resubmit_message(normalized: str) -> str:
+    return next((text for token, text in _RESUBMIT_MESSAGES if token in normalized), "")
+
+
 def _operator_error_message(message: str) -> str:
     """Translate expected safety-gate failures into line-leader guidance."""
     normalized = message.lower()
+    resubmit = _resubmit_message(normalized)
+    if resubmit:
+        return resubmit
     if (
         "position_training_preflight_failed" in normalized
         or "position golden manifest has no eligible samples" in normalized
@@ -677,14 +700,47 @@ class MainWindow(QMainWindow):
         # Reset status items
         self.reset_task_statuses(selected_tasks)
 
+        config_path, reload_config = self._pipeline_run_source(config_path)
+
         # Start via manager
         self.manager.start_pipeline(
             selected_tasks,
             config_path,
             product,
             include_dependencies=self._pipeline_include_dependencies,
+            reload_config=reload_config,
         )
         return True
+
+    def _pipeline_run_source(self, config_path: str | None) -> tuple[str | None, bool]:
+        """The config path to run on, and whether to hot-reload it.
+
+        An operator job runs on the config it was prepared with: frozen to its
+        job folder, fingerprinted in its status, never re-read from the YAML
+        (architecture review issue 2). Engineering runs keep hot reload.
+        """
+        handoff = self._operator_handoff
+        if self._operator_handoff_target is None or handoff is None:
+            return config_path, True
+        return str(self._freeze_operator_config(handoff)), False
+
+    def _freeze_operator_config(self, handoff: Any) -> Path:
+        """Write the prepared config to ``<job>/pipeline_config.yaml`` and record its sha256."""
+        import hashlib
+        import json
+
+        from picture_tool.operator_job import record_job_fields
+
+        frozen = Path(handoff.path).parent / "pipeline_config.yaml"
+        plain = json.loads(json.dumps(self.manager.config, default=str))
+        temporary = frozen.with_name(frozen.name + ".tmp")
+        temporary.write_text(yaml.safe_dump(plain, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        os.replace(temporary, frozen)
+        record_job_fields(
+            handoff.status_path,
+            pipeline_config_sha256=hashlib.sha256(frozen.read_bytes()).hexdigest(),
+        )
+        return frozen
 
     def apply_operator_handoff(self, handoff_path: str | Path) -> None:
         """Load an inference handoff and prepare one-click train/deploy.

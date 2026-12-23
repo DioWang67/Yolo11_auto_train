@@ -57,6 +57,7 @@ class WorkerThread(QThread):
         config_path: Optional[str] = None,
         product: Optional[str] = None,
         include_dependencies: bool = True,
+        reload_config: bool = True,
     ) -> None:
         super().__init__()
         self.tasks = list(tasks)
@@ -64,6 +65,9 @@ class WorkerThread(QThread):
         self.config_path = config_path
         self.product = product
         self.include_dependencies = include_dependencies
+        # Operator jobs run on the config they were prepared with; hot reload
+        # would swap it for the YAML on disk mid-run (review issue 2).
+        self.reload_config = reload_config
         self._cancel_requested = False
         self.stop_event = threading.Event()
 
@@ -124,6 +128,7 @@ class WorkerThread(QThread):
                 stop_event=self.stop_event,
                 on_task_start=_on_task_start,
                 on_task_complete=_on_task_complete,
+                reload_config=self.reload_config,
                 include_dependencies=self.include_dependencies,
             )
 

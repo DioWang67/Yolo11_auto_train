@@ -130,3 +130,19 @@ def test_format_readiness_preview_surfaces_warnings(tmp_path, monkeypatch):
     assert "Target: PCBA1 / C" in text
     assert "Latest YOLO run: none" in text
     assert "Warnings:" in text
+
+
+def test_operator_error_message_asks_to_resubmit_without_station_rules():
+    message = _operator_error_message(
+        "station_rules_missing: the station already runs Cable1/A, but this handoff carries no production rules."
+    )
+
+    assert "重新送出" in message
+    assert "產線規則" in message
+
+
+def test_operator_error_message_sends_a_missing_position_setting_to_engineering():
+    message = _operator_error_message("position_setting_missing: RulesDemo/A has no position setting on the station.")
+
+    assert "工程頁" in message
+    assert "關閉位置檢測" in message

@@ -7,6 +7,7 @@ discover the model without manual path edits.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import hashlib
 import json
@@ -36,6 +37,7 @@ from picture_tool.position.position_gate import (
     canonical_position_config_sha256,
 )
 from picture_tool.runtime_pair_deployment import PairVerification, verify_runtime_pair
+from picture_tool.station_rules import rules_sha256
 from picture_tool.tasks.bundle import (
     find_color_model_source,
     rewrite_detection_config,
@@ -82,6 +84,18 @@ STATION_LOCAL_FIELDS = {
 }
 DEPLOYMENT_OWNED_FIELDS = frozenset(
     {"weights", "position_config", "color_model_path"}
+)
+#: What a retrain may change in a station config built on its production
+#: rules: the detector's identity and the gate-bound position contract. Each is
+#: taken from the training run's detection config, or dropped when the run has
+#: none, so these fields behave exactly as before rules existed.
+MODEL_OWNED_FIELDS = (
+    "weights",
+    "model_version",
+    "imgsz",
+    "current_product",
+    "current_area",
+    "position_config",
 )
 _DEPLOY_LOGGER = logging.getLogger(__name__)
 _COLOR_REVISION_PUBLICATION_THREAD_LOCK = threading.Lock()
@@ -593,6 +607,58 @@ def _read_station_config_identity(path: Path) -> str:
     except OSError as exc:
         raise ValueError(f"Unable to verify existing station config: {exc}") from exc
     return _station_config_identity(content)
+
+
+def _check_rules_target(rules_config: dict[str, Any], product: str, area: str) -> None:
+    """Refuse rules that name another product or area than the deploy target."""
+    for field, expected in (("current_product", product), ("current_area", area)):
+        if field in rules_config and str(rules_config[field]) != expected:
+            raise ValueError(
+                f"deploy.station_rules are for {field}={rules_config[field]!r}, "
+                f"not {expected!r}."
+            )
+    items = rules_config.get("expected_items")
+    if isinstance(items, dict) and items and product not in items:
+        raise ValueError(
+            f"deploy.station_rules expected_items do not cover {product!r}."
+        )
+
+
+def _compose_deploy_config(
+    det_cfg_data: dict[str, Any],
+    station_rules: Any,
+    *,
+    product: str,
+    area: str,
+) -> dict[str, Any]:
+    """The station config a deployment starts from.
+
+    Without production rules (engineering deploys, new products) this is the
+    training run's detection config, as before. With them (an operator job on
+    a product the station runs) it is those rules with only the
+    ``MODEL_OWNED_FIELDS`` replaced, so a retrain keeps the inspection rules
+    the line runs instead of rebuilding them from the pipeline presets.
+    ``det_cfg_data`` is never modified: the position gate hashes it.
+
+    Raises:
+        ValueError: the rules are malformed, their fingerprint does not match,
+            or they name another product or area than the deploy target.
+    """
+    if station_rules is None:
+        return dict(det_cfg_data)
+    rules_config = station_rules.get("config") if isinstance(station_rules, dict) else None
+    if not isinstance(rules_config, dict):
+        raise ValueError("deploy.station_rules has no config mapping.")
+    if rules_sha256(rules_config) != station_rules.get("sha256"):
+        raise ValueError("deploy.station_rules checksum does not match its config.")
+    _check_rules_target(rules_config, product, area)
+    composed = copy.deepcopy(rules_config)
+    for field in MODEL_OWNED_FIELDS:
+        if field in det_cfg_data:
+            composed[field] = copy.deepcopy(det_cfg_data[field])
+        else:
+            composed.pop(field, None)
+    return composed
 
 
 def _load_station_config_snapshot(path: Path) -> _StationConfigSnapshot:
@@ -1766,8 +1832,11 @@ def run_deploy(config: dict, args: Any) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
     weights_dest.mkdir(exist_ok=True)
 
-    color_cfg_name = Path(det_cfg_data.get("color_model_path", "")).name
-    if det_cfg_data.get("enable_color_check") and not color_cfg_name:
+    runtime_cfg = _compose_deploy_config(
+        det_cfg_data, dcfg.get("station_rules"), product=product, area=area
+    )
+    color_cfg_name = Path(runtime_cfg.get("color_model_path", "")).name
+    if runtime_cfg.get("enable_color_check") and not color_cfg_name:
         raise FileNotFoundError(
             "enable_color_check is true but color_model_path is not configured."
         )
@@ -1803,9 +1872,21 @@ def run_deploy(config: dict, args: Any) -> None:
             )
 
         station_config_snapshot = _load_station_config_snapshot(station_config_path)
+        if (
+            dcfg.get("operator_job")
+            and station_config_snapshot.values is not None
+            and dcfg.get("station_rules") is None
+        ):
+            # The station started running this product after the job was
+            # prepared; deploying would rebuild its rules from the presets.
+            raise ValueError(
+                "station_rules_missing: the station now runs "
+                f"{product}/{area}, but this job carries no production rules. "
+                "Submit it again from the inference GUI."
+            )
         station_values = station_config_snapshot.values or {}
         station_color_baseline_required = uses_station_calibrated_color_baseline(
-            det_cfg_data
+            runtime_cfg
         )
         color_source = find_color_model_source(run_dir, color_cfg_name)
         color_source_kind = "training_run"
@@ -1848,13 +1929,13 @@ def run_deploy(config: dict, args: Any) -> None:
         ):
             color_source = color_destination
             color_source_kind = "existing_station"
-        if det_cfg_data.get("enable_color_check") and color_source is None:
+        if runtime_cfg.get("enable_color_check") and color_source is None:
             raise FileNotFoundError(
                 "enable_color_check is true but no color model/stat file was found "
                 f"for {color_cfg_name}."
             )
 
-        deploy_config = dict(det_cfg_data)
+        deploy_config = dict(runtime_cfg)
         deploy_config = _preserve_station_fields(
             deploy_config,
             station_config_snapshot.values,

@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from picture_tool.station_rules import rules_sha256
+
 from picture_tool.gui.operator_handoff import (
     JOB_KIND_NEW_MODEL,
     NEW_MODEL_BASE_WEIGHTS,
@@ -124,6 +126,11 @@ def _new_model_job(
         "targets": [target],
     }
     payload.update(payload_overrides or {})
+    # Since schema 7 the inference side sends the rules a deployed product runs.
+    station_config = paths["models"] / product / area / "yolo" / "config.yaml"
+    if station_config.is_file() and "station_rules" not in target:
+        config = yaml.safe_load(station_config.read_text(encoding="utf-8")) or {}
+        target["station_rules"] = {"source": "live_config", "sha256": rules_sha256(config), "config": config}
     handoff = job_dir / "handoff.json"
     handoff.write_text(json.dumps(payload), encoding="utf-8")
     return handoff
@@ -333,3 +340,13 @@ def test_an_existing_products_runtime_config_is_left_to_its_preset(tmp_path):
     export = apply_handoff_to_config(preset, handoff)["yolo_training"]["export_detection_config"]
 
     assert export["pipeline"] == ["color_check"] and export["enable_color_check"] is True
+
+
+def test_new_product_needs_no_rules(tmp_path):
+    paths = _workspace(tmp_path)
+    handoff = _load(paths, _new_model_job(paths, product="Widget"))
+
+    deploy = apply_handoff_to_config({"yolo_training": {}}, handoff)["yolo_training"]["deploy"]
+
+    assert deploy["operator_job"] is True
+    assert "station_rules" not in deploy

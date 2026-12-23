@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from picture_tool.pending_annotations import validate_yolo_label_text
+from picture_tool.station_rules import StationRules, parse_station_rules
 from picture_tool.train.finetune_recipe import (
     apply_colour_safe_augmentation,
     apply_finetune_training,
@@ -136,6 +137,9 @@ class OperatorTarget:
     class_contract_required: bool = False
     sample_ids: tuple[str, ...] = ()
     pending_sample_ids: tuple[str, ...] = ()
+    #: The inspection rules the station's line runs (schema 7, or carried
+    #: through a portable package). ``None`` for a product never deployed.
+    station_rules: StationRules | None = None
 
 
 @dataclass(frozen=True)
@@ -280,7 +284,7 @@ def _resolve_operator_handoff_candidate(
             "The latest operator job does not match its immutable handoff."
         )
     schema_version = immutable_payload.get("schema_version")
-    if schema_version == 6:
+    if schema_version in {6, 7}:
         if workspace_paths is None:
             workspace_paths = _require_schema6_workspace(training_root)
         expected_operator_root = (
@@ -446,6 +450,7 @@ def load_operator_handoff(
         4,
         5,
         6,
+        7,
     }:
         raise OperatorHandoffError("Unsupported operator handoff schema.")
     schema_version = int(payload.get("schema_version", 0))
@@ -661,6 +666,14 @@ def load_operator_handoff(
             raise OperatorHandoffError(
                 "Pending annotations require the complete ordered class contract."
             )
+        station_rules = None
+        if raw.get("station_rules") is not None:
+            try:
+                station_rules = parse_station_rules(raw["station_rules"])
+            except ValueError as exc:
+                raise OperatorHandoffError(
+                    f"Invalid station_rules for {product}/{area}: {exc}"
+                ) from exc
         targets.append(
             OperatorTarget(
                 product=product,
@@ -675,6 +688,7 @@ def load_operator_handoff(
                 class_contract_required=contract_required,
                 sample_ids=sample_ids,
                 pending_sample_ids=pending_sample_ids,
+                station_rules=station_rules,
             )
         )
     try:
@@ -1129,12 +1143,10 @@ def apply_handoff_to_config(
         # pipeline's list belongs to the model it replaces, not this one.
         training_cfg["class_names"] = list(target.class_names)
     elif target.class_names:
-        if configured_names and list(configured_names) != list(target.class_names):
-            raise OperatorHandoffError(
-                "Training class order does not match the inference model: "
-                f"training={list(configured_names)!r}, "
-                f"inference={list(target.class_names)!r}"
-            )
+        # The station's deployed model is the class contract. The pipeline
+        # presets list Cable1's colours, which made every other product's
+        # retrain refuse here (GAP-21); the labels are still checked against
+        # this contract when the handoff loads.
         training_cfg["class_names"] = list(target.class_names)
     elif target.observed_class_map:
         if not isinstance(configured_names, list) or not configured_names:
@@ -1360,6 +1372,17 @@ def apply_handoff_to_config(
         and not (handoff.is_new_model and not acceptance_root.is_dir()),
     )
     deploy_cfg["acceptance_gate"] = acceptance_gate
+    deploy_cfg["operator_job"] = True
+    if target.station_rules is not None:
+        deploy_cfg["station_rules"] = target.station_rules.to_deploy()
+    elif _station_config_exists(handoff):
+        # Without the rules the line runs, deployment would rebuild the
+        # station's inspection rules from this repo's Cable1 presets.
+        raise OperatorHandoffError(
+            "station_rules_missing: the station already runs "
+            f"{target.product}/{target.area}, but this handoff carries no "
+            "production rules. Submit the job again from the current inference GUI."
+        )
     # Operator retraining always publishes the portable CPU runtime.  These
     # assignments intentionally override legacy presets that still point the
     # generated inference config at best.pt.
@@ -1405,8 +1428,13 @@ def apply_handoff_to_config(
     )
     evaluation_cfg = updated.setdefault("yolo_evaluation", {})
     export_cfg = training_cfg.get("export_detection_config", {}) or {}
+    # Evaluate at the confidence the line runs at when the station says so.
+    rules_config = (
+        target.station_rules.config if target.station_rules is not None else {}
+    )
+    confidence_source = rules_config if "conf_thres" in rules_config else export_cfg
     production_confidence = float(
-        export_cfg.get("conf_thres", DEFAULT_PRODUCTION_CONFIDENCE)
+        confidence_source.get("conf_thres", DEFAULT_PRODUCTION_CONFIDENCE)
     )
     if not 0.0 <= production_confidence <= 1.0:
         raise OperatorHandoffError(
@@ -1966,6 +1994,14 @@ def _resolve_position_validation_requirement(
             )
         required = station_position_enabled is True or bool(goldens.all_sample_ids)
     elif mode == POSITION_MODE_YOLO_ONLY:
+        if station_position_enabled is None:
+            # A product made by 新模型 whose "position off" was never written
+            # (GAP-20): collecting data cannot fix this, an engineer can.
+            raise OperatorHandoffError(
+                "position_setting_missing: the station has no position setting "
+                "for this product/area; YOLO-only retraining needs it explicitly "
+                "disabled on the engineering page."
+            )
         if station_position_enabled is not False:
             raise OperatorHandoffError(
                 "position_training_preflight_failed: YOLO-only mode requires a "

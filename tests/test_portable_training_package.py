@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from picture_tool.station_rules import rules_sha256
+
 import picture_tool.portable_training_package as portable_package_module
 from picture_tool.gui.operator_handoff import (
     find_deployed_runtime_weight,
@@ -27,6 +29,7 @@ def _portable_package(
     omit_training_options: bool = False,
     runtime_config_path: str | None = None,
     source_schema_version: int = 4,
+    station_rules: dict | None = None,
 ) -> Path:
     package = tmp_path / "portable.zip"
     image_name = "review_sample.jpg"
@@ -77,6 +80,8 @@ def _portable_package(
         handoff["inference_project_root"] = "D:/source/inference"
     if invalid_class_contract:
         handoff["targets"][0]["class_schema_hash"] = "0" * 64
+    if station_rules is not None:
+        handoff["targets"][0]["station_rules"] = station_rules
     if omit_training_options:
         handoff.pop("training_options")
     if runtime_config_path is None:
@@ -376,7 +381,7 @@ def test_import_portable_package_resolves_packaged_weight_for_absolute_source_pa
     ).resolve()
 
 
-@pytest.mark.parametrize("source_schema_version", (2, 7, 999))
+@pytest.mark.parametrize("source_schema_version", (2, 8, 999))
 def test_import_portable_package_rejects_unsupported_source_handoff_schema(
     tmp_path,
     source_schema_version,
@@ -1372,3 +1377,17 @@ def test_sample_id_lists_reject_invalid_and_duplicate_values() -> None:
         [" sample ", "second"],
         "samples",
     ) == ("sample", "second")
+
+
+def test_import_portable_package_preserves_station_rules(tmp_path):
+    config = {"conf_thres": 0.4, "steps": {"count_check": {"strict": True}}}
+    rules = {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+    package = _portable_package(tmp_path, source_schema_version=7, station_rules=rules)
+    training_root = tmp_path / "remote-training"
+
+    report = import_portable_training_package(package, training_root)
+    loaded = load_operator_handoff(report.handoff_path, training_root=training_root)
+
+    assert loaded.selected_target.station_rules is not None
+    assert dict(loaded.selected_target.station_rules.config) == config
+    assert loaded.selected_target.station_rules.source == "live_config"
