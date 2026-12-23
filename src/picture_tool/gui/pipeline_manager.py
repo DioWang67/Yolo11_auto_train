@@ -218,6 +218,7 @@ class PipelineManager(QObject):
         config_override_path: Optional[str] = None,
         product_override: Optional[str] = None,
         include_dependencies: bool = True,
+        reload_config: bool = True,
     ) -> None:
         """
         Start the processing pipeline with the selected tasks.
@@ -228,6 +229,8 @@ class PipelineManager(QObject):
             product_override: Optional product ID override.
             include_dependencies: ``False`` runs exactly ``tasks``; used to
                 deploy an approved candidate without retraining it.
+            reload_config: ``False`` keeps the prepared config for the whole
+                run instead of re-reading the YAML before each task.
         """
         if not tasks:
             self.status_message.emit("No tasks selected.", "warning")
@@ -247,6 +250,7 @@ class PipelineManager(QObject):
                 config_override_path or (str(self.current_config_path) if self.current_config_path else None),
                 product=product_override,
                 include_dependencies=include_dependencies,
+                reload_config=reload_config,
             )
 
             # Connect Signals

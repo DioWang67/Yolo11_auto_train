@@ -7,6 +7,42 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+補訓只換模型：類別取自站上模型、部署以產線實際在用的檢測規則為底，Cable1 以外的產品（之後用新模型建的產品）可以補訓
+（GAP-20、GAP-21）；操作員工作不再熱重載（架構審查問題 2）。交接檔改為 schema 7，需要 yolo11_inference 2.4.0，
+兩邊要一起更新：只更新一邊時，補訓工作會被另一邊拒絕。
+
+### Added
+- 交接檔 schema 7：站上已有設定的 target 帶 `station_rules`（推論端算出的產線規則、來源與指紋）。
+  `station_rules.py` 重算指紋（排序鍵 JSON 的 sha256，兩邊用同一組固定測試值），不符就拒絕。可攜補訓包匯入時照樣保留。
+- 部署以產線規則為底（`tasks/deploy.py` 的 `_compose_deploy_config`），只換 `MODEL_OWNED_FIELDS`：
+  `weights`、`model_version`、`imgsz`、`current_product`、`current_area`、`position_config`（取自訓練輸出，沒有就刪，
+  所以位置契約與模型身分的行為不變）。顏色判斷也用這份，沒開顏色檢查的產品不會再因為設定檔開著顏色檢查而被拒
+  （12-23 沙盒 DemoPCB 補訓就是這樣被擋）。Gate 5 用同一份設定重播。`detection_config.yaml` 本身不改，位置 Gate 照舊比對它的雜湊。
+
+### Changed
+- Dependabot 不再自動重新產生 Python 鎖定檔，兩個 pip 設定都改為忽略 `"*"`；安全警告照常顯示。原因是它在 Linux 上跑
+  pip-compile，torch 會帶進約 38 個沒有平台條件的 CUDA 套件（cuda-toolkit、nvidia-*），並拿掉 pywin32，Windows CI
+  因此裝不起來（#13、#15、#20、#32～#35、#43、#61 都卡在 `nvidia-cufile`）。`docs/CONTRIBUTING.md` 補上手動在
+  Windows 上重新產生的步驟。
+- 已合併 #18（actions/setup-python 7.1.0）；已關閉 #32、#33、#35、#61。#13、#15、#20、#34、#43 的修正已包含在這次
+  變更裡，合併後如果 Dependabot 沒有自動關閉，就手動關閉。
+- 補訓的類別一律取交接檔（站上模型的類別合約），不再和設定檔的 `class_names` 比對；標註仍須符合類別合約。
+- 補訓評估的 conf 取產線規則的 `conf_thres`（Cable1 是 0.4，數值不變）。
+- 站上已有設定、交接檔卻沒帶規則（例如 schema 6 的舊工作）時，在訓練前拒絕（`station_rules_missing`，操作員看到
+  「請在檢測端重新送出」）；部署時站上才出現設定，同樣拒絕。不會退回設定檔的規則。
+- 規則上記的產品或工位（`current_product`、`current_area`、`expected_items` 的產品鍵）跟部署目標不符時，部署前就拒絕，不寫入。
+- 「只訓練 YOLO」補訓遇到站上沒有位置設定（新模型建的產品沒寫到「位置檢測關閉」）時，改報 `position_setting_missing`，
+  請工程人員到工程頁關閉位置檢測，工作記失敗；之前誤報成缺位置樣本、記「等待補資料」，收集資料也解決不了。
+
+### Fixed
+- 操作員工作（補訓、新模型）把準備好的設定凍結成 `jobs/<id>/pipeline_config.yaml`，sha256 記在 `status.json` 的
+  `pipeline_config_sha256`，以 `reload_config=False` 執行；途中有人改原始 YAML 也不影響這個工作。工程模式照舊熱重載。
+- Cable1 補訓不會再拿掉站上另加的 `cross_class_duplicate_filter`，也不會把產線發版的 `suppress` 換成 `config.yaml` 的
+  `report_only`（之前部署用設定檔重建規則）。
+- 驗證：單元測試先失敗再通過；`yolo_train_py311` 完整套件 1915 通過、5 跳過（含最終審查後的修正）；ruff、lint ratchet 171、mypy 都沒有問題。沙盒實跑（真的啟動器）：
+  - S1：用工位存下的 PCBA1/B 照片走新模型建 `RulesDemo/A`，訓練 1637 秒後等待同意，同意後 20 秒部署 1.0.0，寫入位置關閉；第 7 版補訓交接檔（規則來源 `live_config`），**不需要再暫時改沙盒的類別清單**；訓練開始時故意改原始 YAML，照樣跑完並部署 1.0.1（1093 秒，Gate 5 通過），站上設定只有 `weights` 改變，位置維持關閉。
+  - S2：Cable1/A（生效發版 inspection-v1.0.10、stats 顏色檢查），規則取自發版，重複過濾 `suppress`；補訓跑到部署，Gate 5 用同一份規則重播（候選設定的每條規則都和產線相同），因 1 張良品被新模型判「顏色不符」（fp 1、退步 1）拒絕部署，站上設定與顏色基準檔都沒變。這張正是顏色漂移風險（新框量到的顏色偏移），由關卡擋下；Cable1 成功發布這一步沒有走到。
+
 ### Security
 - 修掉目前開著的 Dependabot 警告（ee3ae18）：`requirements/requirements.txt` 與 `requirements-dev.txt` 在 Windows 上
   用 pip-tools 7.6.2 重新產生，只對有警告的套件下 `-P`：
@@ -27,14 +63,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     最後在 deploy 的顏色統計關卡被拒絕，沙盒站點沒有變動。這和 12-22 用原環境跑的同一個工作結果相同：訊息一字
     不差，耗時 1289 秒對 1281 秒。
 - 站上目前執行中的環境不受影響；要等 `yolo_train_py311` 照鎖定檔重建，才會用到這些版本。
-
-### Changed
-- Dependabot 不再自動重新產生 Python 鎖定檔，兩個 pip 設定都改為忽略 `"*"`；安全警告照常顯示。原因是它在 Linux 上跑
-  pip-compile，torch 會帶進約 38 個沒有平台條件的 CUDA 套件（cuda-toolkit、nvidia-*），並拿掉 pywin32，Windows CI
-  因此裝不起來（#13、#15、#20、#32～#35、#43、#61 都卡在 `nvidia-cufile`）。`docs/CONTRIBUTING.md` 補上手動在
-  Windows 上重新產生的步驟。
-- 已合併 #18（actions/setup-python 7.1.0）；已關閉 #32、#33、#35、#61。#13、#15、#20、#34、#43 的修正已包含在這次
-  變更裡，合併後如果 Dependabot 沒有自動關閉，就手動關閉。
 
 ---
 

@@ -89,6 +89,25 @@ def update_job_status(
         raise OperatorJobError(f"Unable to update operator job status: {exc}") from exc
 
 
+def record_job_fields(status_path: Path | None, **values: Any) -> None:
+    """Merge extra fields into a job's status without touching its state.
+
+    Raises:
+        OperatorJobError: If the status path is unsafe or cannot be written.
+    """
+    if status_path is None:
+        return
+    path = status_path.expanduser().resolve()
+    if path.name != "status.json" or path.parent.name == "":
+        raise OperatorJobError(f"Invalid operator job status path: {path}")
+    payload = _read_json_mapping(path)
+    payload.update({key: value for key, value in values.items() if value is not None})
+    try:
+        _write_json_atomic(path, payload)
+    except OSError as exc:
+        raise OperatorJobError(f"Unable to update operator job status: {exc}") from exc
+
+
 #: States in which no training process owns the job: still waiting for a worker
 #: to take it, or finished without a result worth keeping. Every other state
 #: records a training process, which the inference GUI checks for liveness.

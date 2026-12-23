@@ -16,6 +16,7 @@ from picture_tool.gui.operator_handoff import (
     resolve_latest_operator_handoff,
 )
 from picture_tool.path_resolver import resolve_project_paths
+from picture_tool.station_rules import rules_sha256
 
 
 def _create_dataset(root: Path, product: str = "Cable1", area: str = "A") -> Path:
@@ -40,6 +41,11 @@ def _create_dataset_at_data_root(
     return dataset
 
 
+def _station_rules_for(config: dict) -> dict:
+    """What the inference side sends for a deployed station since schema 7."""
+    return {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+
+
 def _write_handoff(
     training_root: Path,
     *,
@@ -62,14 +68,9 @@ def _write_handoff(
     deployed_weights = inference_models / product / area / "yolo" / "weights"
     deployed_weights.mkdir(parents=True, exist_ok=True)
     (deployed_weights / "best.pt").write_bytes(b"deployed-model")
+    station_config = {"position_config": {product: {area: {"enabled": False}}}}
     (deployed_weights.parent / "config.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "position_config": {
-                    product: {area: {"enabled": False}}
-                }
-            }
-        ),
+        yaml.safe_dump(station_config),
         encoding="utf-8",
     )
     path = training_root / "handoff.json"
@@ -87,6 +88,7 @@ def _write_handoff(
                 "dataset_root": str(dataset.resolve()),
                 "ready_count": 3,
                 "pending_count": 2,
+                "station_rules": _station_rules_for(station_config),
             }
         ],
     }
@@ -333,7 +335,7 @@ def test_handoff_requires_exactly_one_trainable_target(tmp_path):
         load_operator_handoff(path, training_root=training_root)
 
 
-def test_handoff_rejects_training_class_order_mismatch(tmp_path, monkeypatch):
+def test_retrain_uses_handoff_class_names_even_when_pipeline_lists_cable1(tmp_path, monkeypatch):
     training_root = tmp_path / "train"
     path = _write_handoff(training_root)
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -350,10 +352,13 @@ def test_handoff_rejects_training_class_order_mismatch(tmp_path, monkeypatch):
 
     handoff = load_operator_handoff(path, training_root=training_root)
 
-    with pytest.raises(OperatorHandoffError, match="class order"):
-        apply_handoff_to_config(
-            {"yolo_training": {"class_names": ["Red", "Black"]}}, handoff
-        )
+    # The pipeline presets list Cable1's colours; the station's model decides.
+    prepared = apply_handoff_to_config(
+        {"yolo_training": {"class_names": ["Black", "Green", "Orange", "Red", "Yellow"]}},
+        handoff,
+    )
+
+    assert prepared["yolo_training"]["class_names"] == ["Black", "Red"]
 
 
 def test_handoff_enables_evaluation_gate_for_matching_classes(tmp_path, monkeypatch):
@@ -403,14 +408,9 @@ def _write_schema3_handoff(
     weights = models / "Cable1" / "A" / "yolo" / "weights"
     weights.mkdir(parents=True, exist_ok=True)
     (weights / "best.pt").write_bytes(b"model")
+    station_config = {"position_config": {"Cable1": {"A": {"enabled": False}}}}
     (weights.parent / "config.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "position_config": {
-                    "Cable1": {"A": {"enabled": False}}
-                }
-            }
-        ),
+        yaml.safe_dump(station_config),
         encoding="utf-8",
     )
     job_id = "20260715T120000Z-testjob"
@@ -437,6 +437,7 @@ def _write_schema3_handoff(
                 "pending_count": len(pending_sample_ids or []),
                 "sample_ids": ["ready1", *(pending_sample_ids or [])],
                 "pending_sample_ids": pending_sample_ids or [],
+                "station_rules": _station_rules_for(station_config),
                 "class_names": ["Black"],
                 "class_schema_hash": hashlib.sha256(
                     json.dumps(
@@ -1364,3 +1365,109 @@ def test_schema3_snapshot_merges_only_matching_legacy_raw_pairs(tmp_path: Path) 
         (handoff_path.parent / "dataset_snapshot.json").read_text(encoding="utf-8")
     )
     assert snapshot_manifest["legacy_image_count"] == 1
+
+
+# -- production rules (schema 7) ---------------------------------------------------
+
+
+def _schema7_handoff(tmp_path: Path, station_rules: object) -> tuple[Path, Path]:
+    training_root = tmp_path / "train"
+    handoff_path = _write_schema3_handoff(training_root)
+    station_data_dir = tmp_path / "station_data"
+    inference_project_root = tmp_path / "inference"
+    station_data_dir.mkdir()
+    inference_project_root.mkdir(exist_ok=True)
+    _write_schema6_workspace(tmp_path)
+    payload = _upgrade_handoff_to_schema6(
+        handoff_path,
+        station_data_dir=station_data_dir,
+        inference_project_root=inference_project_root,
+    )
+    payload["schema_version"] = 7
+    payload["targets"][0]["station_rules"] = station_rules
+    handoff_path.write_text(json.dumps(payload), encoding="utf-8")
+    return handoff_path, training_root
+
+
+def test_schema7_handoff_loads_station_rules(tmp_path: Path) -> None:
+    config = {"conf_thres": 0.33, "steps": {"cross_class_duplicate_filter": {"mode": "suppress"}}}
+    rules = {"source": "release:inspection-v1.0.10/r1", "sha256": rules_sha256(config), "config": config}
+    handoff_path, training_root = _schema7_handoff(tmp_path, rules)
+
+    handoff = load_operator_handoff(handoff_path, training_root=training_root)
+
+    loaded = handoff.selected_target.station_rules
+    assert loaded is not None
+    assert dict(loaded.config) == config
+    assert loaded.source == "release:inspection-v1.0.10/r1"
+    assert loaded.sha256 == rules_sha256(config)
+
+
+def test_station_rules_checksum_mismatch_is_rejected(tmp_path: Path) -> None:
+    config = {"conf_thres": 0.33}
+    rules = {"source": "live_config", "sha256": rules_sha256({"conf_thres": 0.9}), "config": config}
+    handoff_path, training_root = _schema7_handoff(tmp_path, rules)
+
+    with pytest.raises(OperatorHandoffError, match="station_rules"):
+        load_operator_handoff(handoff_path, training_root=training_root)
+
+
+def test_schema8_is_rejected(tmp_path: Path) -> None:
+    config = {"conf_thres": 0.33}
+    rules = {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+    handoff_path, training_root = _schema7_handoff(tmp_path, rules)
+    payload = json.loads(handoff_path.read_text(encoding="utf-8"))
+    payload["schema_version"] = 8
+    handoff_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(OperatorHandoffError, match="Unsupported operator handoff schema"):
+        load_operator_handoff(handoff_path, training_root=training_root)
+
+
+def _write_live_station(models_dir: Path, config: dict) -> None:
+    station = models_dir / "Cable1" / "A" / "yolo"
+    station.mkdir(parents=True, exist_ok=True)
+    (station / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+
+def test_existing_station_without_rules_is_refused(tmp_path: Path) -> None:
+    handoff_path, training_root = _schema7_handoff(tmp_path, None)
+    payload = json.loads(handoff_path.read_text(encoding="utf-8"))
+    _write_live_station(Path(payload["inference_models_dir"]), {"position_config": {"Cable1": {"A": {"enabled": False}}}})
+    _write_acceptance_snapshot(tmp_path / "station_data")
+    handoff = load_operator_handoff(handoff_path, training_root=training_root)
+
+    with pytest.raises(OperatorHandoffError, match="station_rules_missing"):
+        apply_handoff_to_config({"yolo_training": {}}, handoff)
+
+
+def test_rules_are_passed_to_deploy_and_set_evaluation_conf(tmp_path: Path) -> None:
+    config = {"conf_thres": 0.33, "position_config": {"Cable1": {"A": {"enabled": False}}}}
+    rules = {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+    handoff_path, training_root = _schema7_handoff(tmp_path, rules)
+    payload = json.loads(handoff_path.read_text(encoding="utf-8"))
+    _write_live_station(Path(payload["inference_models_dir"]), config)
+    _write_acceptance_snapshot(tmp_path / "station_data")
+    handoff = load_operator_handoff(handoff_path, training_root=training_root)
+
+    prepared = apply_handoff_to_config(
+        {"yolo_training": {"export_detection_config": {"conf_thres": 0.25}}}, handoff
+    )
+
+    assert prepared["yolo_evaluation"]["conf"] == 0.33
+    deploy = prepared["yolo_training"]["deploy"]
+    assert deploy["operator_job"] is True
+    assert deploy["station_rules"] == {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+
+
+def test_yolo_only_without_a_station_position_setting_says_so(tmp_path: Path) -> None:
+    config = {"conf_thres": 0.4}
+    rules = {"source": "live_config", "sha256": rules_sha256(config), "config": config}
+    handoff_path, training_root = _schema7_handoff(tmp_path, rules)
+    payload = json.loads(handoff_path.read_text(encoding="utf-8"))
+    _write_live_station(Path(payload["inference_models_dir"]), config)
+    _write_acceptance_snapshot(tmp_path / "station_data")
+    handoff = load_operator_handoff(handoff_path, training_root=training_root)
+
+    with pytest.raises(OperatorHandoffError, match="position_setting_missing"):
+        apply_handoff_to_config({"yolo_training": {}}, handoff)
