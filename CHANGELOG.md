@@ -7,6 +7,35 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Security
+- 修掉目前開著的 Dependabot 警告（ee3ae18）：`requirements/requirements.txt` 與 `requirements-dev.txt` 在 Windows 上
+  用 pip-tools 7.6.2 重新產生，只對有警告的套件下 `-P`：
+  - Pillow 12.3.0 → 13.0.0
+  - filelock 3.32.7 → 4.7.0
+  - aiohttp 3.14.3 → 3.14.5（連同 yarl 1.22.0 → 1.25.1）
+  - pyasn1 0.6.4 → 0.6.5
+  - mlflow（含 skinny、tracing）3.17.1 → 3.19.0
+  - certifi 2026.1.4 → 2026.11.20
+
+  mlflow 3.19 不再需要 importlib-metadata 與 zipp，正式鎖定檔多了 python-multipart。沒有任何只在 Linux 才有的套件，
+  pywin32 仍保留 win32 條件。
+- 驗證：以站上 `yolo_train_py311` 為底、只換這些套件的疊加環境，`pip check` 無衝突。
+  - 完整測試 1885 通過、5 跳過，與原環境相同。本 repo 開著 `filterwarnings=error`，代表新版本沒有多出警告。
+  - ruff、lint ratchet 171、mypy 都沒有問題。
+  - 沙盒實跑（DemoPCB/A，用真的啟動器，`PICTURE_TOOL_PYTHON` 指向疊加環境）：20 個 epoch 跑完，MLflow 3.19 寫入
+    run 記錄與 metrics；之後依序跑完 evaluation、position_validation、batch_inference、qc_summary、generate_report。
+    最後在 deploy 的顏色統計關卡被拒絕，沙盒站點沒有變動。這和 12-22 用原環境跑的同一個工作結果相同：訊息一字
+    不差，耗時 1289 秒對 1281 秒。
+- 站上目前執行中的環境不受影響；要等 `yolo_train_py311` 照鎖定檔重建，才會用到這些版本。
+
+### Changed
+- Dependabot 不再自動重新產生 Python 鎖定檔，兩個 pip 設定都改為忽略 `"*"`；安全警告照常顯示。原因是它在 Linux 上跑
+  pip-compile，torch 會帶進約 38 個沒有平台條件的 CUDA 套件（cuda-toolkit、nvidia-*），並拿掉 pywin32，Windows CI
+  因此裝不起來（#13、#15、#20、#32～#35、#43、#61 都卡在 `nvidia-cufile`）。`docs/CONTRIBUTING.md` 補上手動在
+  Windows 上重新產生的步驟。
+- 已合併 #18（actions/setup-python 7.1.0）；已關閉 #32、#33、#35、#61。#13、#15、#20、#34、#43 的修正已包含在這次
+  變更裡，合併後如果 Dependabot 沒有自動關閉，就手動關閉。
+
 ---
 
 ## [0.7.1] — 2026-12-22

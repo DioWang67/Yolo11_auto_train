@@ -21,6 +21,24 @@ pip install -r requirements/requirements-dev.txt
 pip install -e ".[dev,gui]"
 ```
 
+#### Updating a pinned dependency
+
+`requirements/requirements.txt` and `requirements-dev.txt` are compiled from the
+`.in` files with pip-tools, **on Windows with Python 3.11**. On Linux, torch pins
+CUDA wheels (cuda-toolkit, nvidia-*) without markers, and the Windows CI cannot
+install them. That is why Dependabot is not allowed to recompile them (see
+`.github/dependabot.yml`). To fix an alert, move only the affected packages:
+
+```bash
+cd requirements
+pip-compile --no-strip-extras --output-file=requirements.txt requirements.in -P <package>
+pip-compile --no-strip-extras requirements-dev.in -P <package>
+```
+
+Before pushing, check that the diff adds no `nvidia`, `cuda` or `triton` line,
+and that every Windows-only package (for example pywin32) keeps its
+`; sys_platform == "win32"` marker.
+
 ### 3. Verify Installation
 ```bash
 # Run tests
