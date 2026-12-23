@@ -12,6 +12,13 @@ updates:
         patterns: ["*"]
     open-pull-requests-limit: 5
 
+  # Python updates are off: every pip ecosystem entry below ignores "*".
+  # Dependabot recompiles requirements/*.txt on Linux, where torch pins about
+  # 38 Linux-only CUDA wheels (cuda-toolkit, nvidia-*) without markers and drops
+  # pywin32, so the Windows CI cannot install the result (2026-12, #13 #15 #20
+  # #32-#35 #43 #61). Security alerts stay visible. Fix them by recompiling on
+  # Windows with pip-tools and -P <package> (see docs/CONTRIBUTING.md).
+  # "ignore" also governs security-update PRs, which is why the entries stay.
   - package-ecosystem: pip
     directory: /
     schedule:
@@ -19,27 +26,9 @@ updates:
       day: monday
       time: "09:00"
       timezone: Asia/Taipei
-    groups:
-      python-project-metadata:
-        patterns: ["*"]
     open-pull-requests-limit: 5
-    # Coupled to anomalib 2.7.0 on torch 2.13.0 (upgraded together 2026-10).
-    # Moving any of these is a station-validated upgrade, not a bot PR; their
-    # alerts stay visible.
     ignore:
-      - dependency-name: "torch"
-      - dependency-name: "torchvision"
-      - dependency-name: "lightning"
-      - dependency-name: "pytorch-lightning"
-      - dependency-name: "anomalib"
-      - dependency-name: "kornia"
-      - dependency-name: "timm"
-      - dependency-name: "open-clip-torch"
-      - dependency-name: "ultralytics"
-      - dependency-name: "numpy"
-      - dependency-name: "opencv-python*"
-      - dependency-name: "onnxruntime"
-      - dependency-name: "jsonargparse"
+      - dependency-name: "*"
 
   - package-ecosystem: pip
     directory: /requirements
@@ -48,24 +37,6 @@ updates:
       day: monday
       time: "09:00"
       timezone: Asia/Taipei
-    groups:
-      python-lockfiles:
-        patterns: ["*"]
     open-pull-requests-limit: 5
-    # Coupled to anomalib 2.7.0 on torch 2.13.0 (upgraded together 2026-10).
-    # Moving any of these is a station-validated upgrade, not a bot PR; their
-    # alerts stay visible.
     ignore:
-      - dependency-name: "torch"
-      - dependency-name: "torchvision"
-      - dependency-name: "lightning"
-      - dependency-name: "pytorch-lightning"
-      - dependency-name: "anomalib"
-      - dependency-name: "kornia"
-      - dependency-name: "timm"
-      - dependency-name: "open-clip-torch"
-      - dependency-name: "ultralytics"
-      - dependency-name: "numpy"
-      - dependency-name: "opencv-python*"
-      - dependency-name: "onnxruntime"
-      - dependency-name: "jsonargparse"
+      - dependency-name: "*"

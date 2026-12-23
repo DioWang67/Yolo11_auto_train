@@ -6,7 +6,7 @@
 #
 aiohappyeyeballs==2.6.1
     # via aiohttp
-aiohttp==3.14.3
+aiohttp==3.14.5
     # via
     #   fsspec
     #   mlflow
@@ -39,7 +39,7 @@ cachetools==7.2.3
     # via
     #   mlflow-skinny
     #   mlflow-tracing
-certifi==2026.1.4
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -87,7 +87,7 @@ et-xmlfile==2.0.0
     # via openpyxl
 fastapi==0.146.0
     # via mlflow-skinny
-filelock==3.32.7
+filelock==4.7.0
     # via
     #   huggingface-hub
     #   torch
@@ -153,8 +153,6 @@ imagecodecs==2026.1.14
     # via anomalib
 imageio==2.37.2
     # via scikit-image
-importlib-metadata==9.0.1
-    # via mlflow-skinny
 itsdangerous==2.2.0
     # via flask
 jinja2==3.1.6
@@ -208,11 +206,11 @@ ml-dtypes==0.5.4
     # via
     #   onnx
     #   onnxslim
-mlflow==3.17.1
+mlflow==3.19.0
     # via -r requirements.in
-mlflow-skinny==3.17.1
+mlflow-skinny==3.19.0
     # via mlflow
-mlflow-tracing==3.17.1
+mlflow-tracing==3.19.0
     # via mlflow
 mpmath==1.3.0
     # via sympy
@@ -312,7 +310,7 @@ pandas==2.3.3
     #   anomalib
     #   mlflow
     #   seaborn
-pillow==12.3.0
+pillow==13.0.0
     # via
     #   -r requirements.in
     #   anomalib
@@ -345,7 +343,7 @@ psutil==7.2.1
     # via ultralytics
 pyarrow==25.0.1
     # via mlflow
-pyasn1==0.6.4
+pyasn1==0.6.5
     # via pyasn1-modules
 pyasn1-modules==0.4.2
     # via google-auth
@@ -379,6 +377,8 @@ python-dateutil==2.9.0.post0
     #   matplotlib
     #   pandas
 python-dotenv==1.2.4
+    # via mlflow-skinny
+python-multipart==0.0.37
     # via mlflow-skinny
 pytorch-lightning==2.6.6
     # via
@@ -556,10 +556,8 @@ werkzeug==3.1.9
     # via
     #   flask
     #   flask-cors
-yarl==1.22.0
+yarl==1.25.1
     # via aiohttp
-zipp==4.1.1
-    # via importlib-metadata
 
 # The following packages are considered to be unsafe in a requirements file:
 # setuptools
