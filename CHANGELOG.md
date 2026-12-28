@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Documentation
+- 更正 Cable1/A PatchCore 的舊評估數字（AUROC 0.983–0.987、「分得出好壞板」）。那些測試依影像切分，同一片板子
+  同時在訓練與測試裡，模型有一大部分是在認「沒看過的板子」。2026-12-28 在離線沙盒用相同設定（整張畫面、resnet18
+  layer2+layer3）重驗：線序接錯的板子和訓練過的良品板比，AUROC 0.94–0.97；和沒看過的良品板比，平均 0.75
+  （4 片良品板輪流留出，0.43–1.00）。更正 `CLAUDE.md`、`anomalib_trainer.py` 與 `pretrained_weights.py` 的說明、測試的說明文字，
+  以及 0.6.0、0.6.1 的紀錄。之後評估 anomalib 一律依板子切分。程式行為與預設值不變，不升版。
+
 ### Removed
 - 移除 `models/PCBA.pt`、`models/best.pt`、`models/best.onnx`（2025-09 的舊模型，共 21 MB）。程式、設定、腳本、CI 都沒有引用；
   文件和測試裡的 `best.pt`／`best.onnx` 指的是訓練輸出或站點模型資料夾裡的檔，不是這三個。`models/yolo11n.pt`（新模型訓練的起點）
@@ -240,8 +247,8 @@ anomalib 訓練可以重現了：同一批影像訓練兩次，會得到同一�
   修正後在相同條件下訓練兩次：99 個模型張量完全相同，重播 149 張的分數全部相同，判定翻轉 0。checkpoint
   檔案的雜湊仍然不同，因為檔內記錄了各自的輸出路徑。固定種子後重做 Cable1/A PatchCore 的離線評估：
   12-01 開線校正後的影像依拍攝批次分三組輪流留出，沒參與訓練的 30 張正常品誤判 1 張（0.65，線的走向和
-  訓練資料都不同），12-01 的 3 片線序對調板 3/3 抓到，2026-07-29 驗收集 AUROC 0.983–0.987。開線校正後
-  只有一天的影像，仍不能上線。
+  訓練資料都不同），12-01 的 3 片線序對調板 3/3 抓到，2026-07-29 驗收集 AUROC 0.983–0.987
+  （2026-12-28 更正：依影像切分，偏樂觀，見 `[Unreleased]`）。開線校正後只有一天的影像，仍不能上線。
 
 ---
 
@@ -250,7 +257,8 @@ anomalib 訓練可以重現了：同一批影像訓練兩次，會得到同一�
 PatchCore／PaDiM 可以在離線工位用預訓練的 resnet18 訓練（權重隨 repo 附上），`train-folder` 可以
 選 backbone 與 layer。以預訓練 backbone 訓練的模型，要 yolo11_inference 2.0.2 以上的工位才載得起來。
 
-用 2026-07-29 影像訓練的 Cable1/A PatchCore，在驗收集上分得出好壞板，但 11-30 之後的正常畫面幾乎
+用 2026-07-29 影像訓練的 Cable1/A PatchCore，在驗收集上分得出好壞板
+（2026-12-28 更正：依影像切分，偏樂觀，見 `[Unreleased]`），但 11-30 之後的正常畫面幾乎
 全被判異常；上線前要用近期多天的影像重新訓練。
 
 ### Added
@@ -260,13 +268,14 @@ PatchCore／PaDiM 可以在離線工位用預訓練的 resnet18 訓練（權重�
   會把它複製進 Hugging Face hub 快取，所以離線工位也能訓練；檔案缺少、只是 LFS 指標或
   SHA-256 不符時，明確報錯並說明要 `git lfs pull`，不會改用隨機 backbone。2026-12-03 在
   `HF_HUB_OFFLINE=1`、快取全空的環境用正式 CLI 訓練 Cable1/A PatchCore 成功（約 5 分鐘），
-  部署後經推論站路徑重播：AUROC 0.987（NG 77、OK 53），門檻 0.46 抓到 62/77、OK 誤判 0/53。
+  部署後經推論站路徑重播：AUROC 0.987（NG 77、OK 53），門檻 0.46 抓到 62/77、OK 誤判 0/53
+  （2026-12-28 更正：依影像切分，偏樂觀，見 `[Unreleased]`）。
 - `train-folder` 新增 `--backbone` 與 `--layers`（例：`--layers layer2,layer3`）；未指定時用
   各模型的預設值，而不是一律 resnet18／layer1／16。
 
 ### Changed
 - PatchCore 的預設 layer 改為 `layer2,layer3`（anomalib 本身的預設，也是 2026-12-02 沙盒中分得出
-  Cable1/A 好壞板的設定）。PaDiM 的預設不變。
+  Cable1/A 好壞板的設定（2026-12-28 更正：依影像切分，偏樂觀，見 `[Unreleased]`））。PaDiM 的預設不變。
 
 ---
 

@@ -52,8 +52,9 @@ MODEL_OPTIONS: dict[str, AnomalibModelOption] = {
         best_for="Higher-quality anomaly localization when you can spend more memory/time.",
         trade_off="Heavier than PaDiM and more sensitive to feature/memory settings.",
         default_backbone="resnet18",
-        # Anomalib's own default, and what separated Cable1/A boards on a
-        # pretrained resnet18 in the 2026-12-02 sandbox (AUROC 0.984).
+        # Anomalib's own default. The 2026-12-02 sandbox AUROC of 0.984 on
+        # Cable1/A was split by image, with the same boards in training and
+        # test; against good boards it had not seen the mean is 0.75.
         default_layers=("layer2", "layer3"),
         default_n_features=None,
     ),

@@ -2,9 +2,11 @@
 
 Anomalib's PatchCore and PaDiM build their backbone with
 ``timm.create_model(..., pretrained=True)``, and timm fetches the weights from
-the Hugging Face hub. The stations are offline. PatchCore on a pretrained
-resnet18 (layer2+layer3) separated Cable1/A boards in the 2026-12-02 sandbox
-(AUROC 0.984), where the random backbone a non-pretrained run gets could not.
+the Hugging Face hub. The stations are offline. In the 2026-12-02 sandbox
+PatchCore on a pretrained resnet18 (layer2+layer3) reached AUROC 0.984 on
+Cable1/A, where the random backbone a non-pretrained run gets could not
+separate anything. That test was split by image, so it is optimistic: against
+good boards the model had not seen, the mean is 0.75 (2026-12-28).
 
 The repository therefore carries the hub's own files under
 ``pre_trained/huggingface/hub`` (Git LFS), pinned by revision and SHA-256, and
