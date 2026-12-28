@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Removed
+- 移除 `models/PCBA.pt`、`models/best.pt`、`models/best.onnx`（2025-09 的舊模型，共 21 MB）。程式、設定、腳本、CI 都沒有引用；
+  文件和測試裡的 `best.pt`／`best.onnx` 指的是訓練輸出或站點模型資料夾裡的檔，不是這三個。`models/yolo11n.pt`（新模型訓練的起點）
+  與 `models/yolo/`、`models/led_qc/` 保留。需要時可從 git 歷史取回（`95cd58e`）。訓練與部署行為不變，不升版。
+
 ---
 
 ## [0.8.0] — 2026-12-23
