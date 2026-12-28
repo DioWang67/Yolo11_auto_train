@@ -1,7 +1,8 @@
 """Pretrained backbone weights ship with the repository so stations train offline.
 
-PatchCore on a pretrained resnet18 (layer2+layer3) separated Cable1/A boards
-in the 2026-12-02 sandbox (AUROC 0.984); a random backbone could not. timm
+PatchCore on a pretrained resnet18 (layer2+layer3) reached AUROC 0.984 on
+Cable1/A in the 2026-12-02 sandbox (split by image, so optimistic); a random
+backbone separated nothing. timm
 fetches those weights from the Hugging Face hub, which an offline station
 cannot reach. The repository carries the hub's own files under
 pre_trained/huggingface/hub, and training seeds the hub cache from them.
