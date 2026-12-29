@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.9.0] — 2026-12-29
+
+0.8.0 上的 MINOR，#68 合併當天切版；也包含 12-28 移除的舊模型檔（#66）與 PatchCore 更正（#67）。補標存檔後核對框數，
+沒做完會暫停而不是卡住，LabelImg 看得到草稿框、存好的標註也會加入訓練。要和 yolo11_inference 2.6.0 一起更新：
+應有框數由推論端帶過來，舊版推論端送來的工作照舊處理，畫面顯示沒有檢查。交接檔維持 schema 7。
+
 ### Added
 - 補標存檔後核對框數。每個類別的框數和產品設定（推論端 `expected_items`，經待標註清單的 `expected_class_counts_json` 帶過來）
   不同時，這張不會加入訓練資料，改為逐張開視窗詢問（`gui/label_count_dialog.py`）：畫出影像與框，寫明少了或多了什麼。
