@@ -1238,6 +1238,38 @@ def test_handoff_rejects_confirmation_only_feedback(tmp_path: Path) -> None:
         apply_handoff_to_config({"yolo_training": {"class_names": ["Black"]}}, handoff)
 
 
+@pytest.mark.parametrize("corrected_sample", ["ready1", "another-sample"])
+def test_a_confirmed_case_with_corrected_boxes_starts_training(
+    tmp_path: Path, corrected_sample: str
+) -> None:
+    """確認 NG with a missing box: a person added it, so the model can learn from it."""
+    training_root = tmp_path / "train"
+    handoff_path = _write_schema3_handoff(training_root)
+    manifest = (
+        training_root / "data" / "Cable1" / "A" / "metadata"
+        / "review_dataset_manifest.csv"
+    )
+    manifest.write_text(
+        "sample_id,output_image,output_label,annotation_status,review_label\n"
+        "ready1,,,verified_annotation,confirmed_ng\n",
+        encoding="utf-8",
+    )
+    (handoff_path.parent / "label_corrections.jsonl").write_text(
+        json.dumps({"sample_id": corrected_sample, "label_sha256": "ab"}) + "\n",
+        encoding="utf-8",
+    )
+    handoff = load_operator_handoff(handoff_path, training_root=training_root)
+    config = {"yolo_training": {"class_names": ["Black"]}}
+
+    if corrected_sample != "ready1":
+        with pytest.raises(OperatorHandoffError, match="not_actionable"):
+            apply_handoff_to_config(config, handoff)
+        return
+    feedback = apply_handoff_to_config(config, handoff)["operator_feedback"]
+    assert (feedback["corrected_count"], feedback["confirmed_count"]) == (1, 0)
+    assert feedback["actionable_count"] == 1
+
+
 def test_legacy_position_feedback_waits_before_training_until_minimum_is_met(
     tmp_path: Path,
 ) -> None:

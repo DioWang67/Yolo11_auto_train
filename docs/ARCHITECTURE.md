@@ -246,8 +246,9 @@ sequenceDiagram
   INF->>GUI: open_operator_training.bat handoff --background
   GUI->>GUI: load_operator_handoff 驗證
   alt 還有待標註案例
-    GUI->>LI: 開啟 job 專屬的 annotation_images/
-    LI-->>GUI: 關閉後執行 promote_completed_pending（全有或全無）
+    GUI->>LI: 開啟 job 專屬的 annotation_images/ 與 annotation_labels/
+    LI-->>GUI: 關閉後，框數和產品設定不同的逐張詢問
+    GUI->>GUI: promote_completed_pending（全有或全無）
   end
   GUI->>GUI: 取得站點訓練鎖 → 建立 job 資料快照 → 改寫設定
   GUI->>PL: 「YOLO: train and deploy」
@@ -261,7 +262,8 @@ sequenceDiagram
 | 1. 推論端建立工作 | 推論 `tools/export_review_dataset.py`；新模型是 `core/services/new_model_job.py` | 資料寫進訓練端的 `data/<P>/<A>/`，工作檔寫在 `data/.operator_handoff/jobs/<job_id>/`。`new_model` 工作的資料與工作檔都在 `data/new_models/<job_id>/` 底下（工作檔在 `.operator_handoff/jobs/<job_id>/`），送出前已在推論端標註完畢 |
 | 2. 驗證交接 | `gui/operator_handoff.load_operator_handoff` | schema 1–7。schema ≥ 6 要求四個路徑都和 `workspace.yaml` 一致；target 帶 `station_rules` 時重算指紋（`station_rules.rules_sha256`），不符就拒絕；樣本 ID 會和 manifest 對帳；類別 schema 的 sha256 必須相符；只能有一個 target |
 | 3. 操作員介面 | `gui/main_window._set_operator_mode` | 隱藏工程功能，只在有待標註案例時顯示標註分頁。**訓練 GUI 本身沒有 PIN**，PIN 在推論端 |
-| 4. 補標 | `pending_annotations.configure_pending_job_workspace`、`gui/labelimg_launcher.py` | 只複製這個 job 的待標註影像，檔名加上工作前綴（`1-補框`、`2-刪錯框`、`3-改類別`、`4-調整框`、`5-待確認`）。前綴是本模組加的，不是 LabelImg 的功能 |
+| 4. 補標 | `pending_annotations.configure_pending_job_workspace`、`gui/labelimg_launcher.py` | 只複製這個 job 的待標註影像，檔名加上工作前綴（`1-補框`、`2-刪錯框`、`3-改類別`、`4-調整框`、`5-待確認`、`6-核對框數`）。前綴是本模組加的，不是 LabelImg 的功能。LabelImg 依影像檔名找標註，所以草稿以同樣的檔名放在 job 的 `annotation_labels/`；`reconcile_pending_label_sidecars` 再把存過的標註收回 `review_pending/labels/` 的原檔名，只開啟沒存檔的不算 |
+| 4b. 核對框數 | `pending_annotations.find_label_count_mismatches`／`confirm_label_counts`、`gui/label_count_dialog.py` | 存檔的各類別框數和待標註清單的 `expected_class_counts_json`（推論端 `expected_items`）不同時逐張詢問。「照用」寫進 job 的 `label_count_confirmations.jsonl`，以樣本與標註 sha256 綁定，標註改過就要重問；沒答應的留在待標註。關閉視窗不回答時整批不晉升，背景行程以 `cancelled` 結束，可從推論端 resume。`6-核對框數` 的草稿沒改動也會問，因為 LabelImg 不能儲存沒改動的標註。清單沒有應有數量時不核對。晉升時，有人改過框的樣本寫進 job 的 `label_corrections.jsonl`；`確認 NG` 的樣本在裡面才算「有修正」，決定這批要不要開始訓練（`operator_handoff._summarize_operator_feedback`） |
 | 5. 晉升標註 | `pending_annotations.promote_completed_pending` | 先驗證**全部**列：任一張不合法，這一輪就不加入任何資料。通過後以原子寫入複製進 `raw/`、改寫 manifest，最後清掉待標註的證據 |
 | 6. 鎖與快照 | `operator_job.acquire_target_training_lock`、`operator_handoff.materialize_job_dataset_snapshot` | 每個 `<P>--<A>` 一把鎖。資料複製進 job 專屬的 `dataset/`，並做衝突與重複分析，有衝突就停 |
 | 7. 改寫設定 | `operator_handoff.apply_handoff_to_config` | 只用不改色的增強；val ≥ 5、test ≥ 10；以部署中的 `.pt` 做 fine-tune（sha256 必須和 manifest 一致）；加上各道 Gate 門檻（§7.1）。**`new_model`**：從 `./models/yolo11n.pt` 開始，用 `train/finetune_recipe.apply_fresh_training`（不凍結、Ultralytics 預設學習率）；不強制任何 sample 進 train；類別名稱以 handoff 為準；站點已啟用位置檢測時在訓練前就拒絕（`new_model_preflight_failed`）；站上沒有設定的新產品，產生只做數量檢查的 runtime 設定，預期項目由標註推算；中斷後重試從訓練專案的 `runs/` 找回進度。**補訓與既有產品的新模型**（訓練 0.8.0 起）：類別一律取交接檔（站上模型的類別合約），不再和設定檔的 `class_names` 比對；站上已有設定時必須帶 `station_rules`，否則在訓練前以 `station_rules_missing` 拒絕；`deploy.station_rules`／`deploy.operator_job` 交給 deploy；評估 conf 取產線規則的 `conf_thres` |
@@ -484,7 +486,6 @@ GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，LabelI
 
 | 嚴重度 | 落差 | 位置 |
 |---|---|---|
-| **高** | **補標存檔位置對不上**：LabelImg 以帶前綴的檔名（`1-補框-xxx.txt`）存進 `review_pending/labels/`，但晉升邏輯只讀不帶前綴的 `xxx.txt`，sidecar 對帳也只掃 `annotation_images/`。結果是操作員存的標註可能一直停在 `missing_label`／`unchanged_draft`，草稿框也不會顯示在 LabelImg 裡。始於 `0bc5a4d`（2026-08-17） | `pending_annotations.py:244-255, 296-304, 643-649`；`libs/labelImg/labelImg.py:1180-1193, 1471-1477` |
 | 高 | **可攜補訓包不會套用驗收 Gate**：匯入時 handoff 被改寫成 schema 4，而驗收 Gate 只在 schema ≥ 6 才強制。補訓結果也沒有送回產線的路徑 | `portable_training_package.py:342`；`gui/operator_handoff.py:1297` |
 | 中 | **CLI 文件寫法錯誤**（實測）：舊文件的 `picture-tool-pipeline --config … --tasks full` 會回 `No such option: --config`。另外 `--task-groups` 用 `set` 展開，沒有依賴關係的任務執行順序每次可能不同 | `cli.py`；`main_pipeline.py:182-188` |
 | 中 | **補訓的部署不核對評估過的權重**：0.7.0 起 `evaluation_gate.json` 記下權重路徑與 sha256，新模型工作同意部署時會核對；補訓的 deploy 仍只看 `passed` 欄位 | `tasks/deploy.py`（`_load_evaluation_gate`） |
@@ -492,7 +493,7 @@ GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，LabelI
 | 中 | **顏色門檻不一致，fixture 沒抓到**：Black 門檻訓練端是 0.45，推論端已改成 0.20；`edge_margin` 裁切也不在 fixture 涵蓋範圍內。目前方向是訓練 Gate 比產線嚴，比較安全，但這項差異沒有記錄 | `color/color_verifier.py:241-249`；推論 `core/stats_color_checker.py:51-58` |
 | 中 | **autotrain 單一實例只保護 `run`**：手動執行的 `cycle`、`collect`、`select` 不取鎖，可能和排程中的 `run` 重複 resume 同一個 cycle | `autotrain/cli.py:85-164`；`runner.py:155-168` |
 | 中 | **autotrain 的寫入防護比文件說的窄**：pool、datasets、registry、labeling、inbox、golden 都直接 `mkdir`／寫入，沒有經過 `assert_not_production`；它們安全，是因為路徑由 `training_data` 推導而來。`golden *` 指令在功能關閉時仍會寫檔 | `autotrain/paths.py:122-147` 和各 store |
-| 中 | **背景模式可能卡住**：LabelImg 關閉時若標註還沒完成，隱藏的訓練行程會繼續送心跳，但不會再開啟 LabelImg；推論端在心跳存活期間不允許 resume，只能取消 | `gui/annotation_panel.py`、`gui/main_window.py` |
+| 低 | **沒改動的草稿不能直接按 `Ctrl+S`**（實測）：內嵌 LabelImg 只在標註改過時才能儲存。`5-待確認` 這類案件若草稿本來就對，要動一下框才存得了；畫面與暫停訊息都寫了這一點 | `libs/labelImg/labelImg.py`（`set_clean`） |
 | 低 | 工程模式的設定熱重載可能在執行中用磁碟上的 YAML 取代記憶體裡的設定（只要那個檔案的 mtime 改變）。操作員工作已不受影響（訓練 0.8.0 起凍結設定、`reload_config=False`） | `main_pipeline.py:261-271`；`config_loader.py:61-96` |
 | 低 | 部署中送出的取消請求擋不下發布，狀態卻回報 `cancelled` | `gui/task_thread.py:127-133` |
 | 低 | Preflight 的 SAM 檢查讀的是 `color_inspection.sam_checkpoint`，實際設定鍵是 `sam.checkpoint`，所以這項檢查永遠不會觸發 | `pipeline/preflight.py:231` |

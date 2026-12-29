@@ -7,12 +7,15 @@ import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Collection, Iterator
 
 from picture_tool.dataset_manifest_lock import (
     DatasetManifestLockTimeoutError,
@@ -68,16 +71,28 @@ PENDING_FIELDS = [
     "output_label",
     "label_baseline_sha256",
     "config_snapshot_path",
+    "expected_class_counts_json",
 ]
 
 MISSING_LABEL_BASELINE = "missing"
 VERIFICATION_RECEIPT_SCHEMA_VERSION = 1
+# The case was confirmed as shown; only the number of its boxes is in question.
+LABEL_COUNT_REASON = "label_counts_differ_from_product"
+# LabelImg only saves an image whose boxes were touched.
+UNCHANGED_DRAFT_DETAIL = "框還沒有改過；框本來就對時，也要動一下再按 Ctrl+S"
 CORRECTION_REASONS = {
     "false_detection_requires_correction",
     "box_geometry_requires_correction",
     "wrong_class_requires_correction",
     "operator_uncertain_requires_review",
+    LABEL_COUNT_REASON,
 }
+# Decisions to keep a label whose boxes differ from the product, one per line,
+# beside the handoff. The entries name the label content they were made for.
+COUNT_CONFIRMATION_LOG = "label_count_confirmations.jsonl"
+# Samples whose boxes a person changed, one per line, beside the handoff.
+CORRECTION_LOG = "label_corrections.jsonl"
+SYNCED_LABELS_FILE = ".synced.json"
 YOLO_IMAGE_SUFFIXES = frozenset(
     {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 )
@@ -92,6 +107,7 @@ ANNOTATION_TASK_PREFIXES = {
     "wrong_class_requires_correction": "3-改類別",
     "box_geometry_requires_correction": "4-調整框",
     "operator_uncertain_requires_review": "5-待確認",
+    LABEL_COUNT_REASON: "6-核對框數",
 }
 DEFAULT_ANNOTATION_TASK_PREFIX = "9-確認"
 
@@ -126,6 +142,26 @@ class PendingAnnotationProgress:
     total_count: int
     completed_count: int
     pending_items: tuple[PendingProgressItem, ...]
+    #: Images of a product whose part counts are unknown, so nothing was compared.
+    unchecked_count: int = 0
+
+
+@dataclass(frozen=True)
+class LabelCountMismatch:
+    """One saved label with other boxes than the product has parts."""
+
+    sample_id: str
+    image_path: Path
+    label_path: Path
+    label_text: str
+    label_sha256: str
+    missing: dict[str, int]
+    extra: dict[str, int]
+
+    @property
+    def summary(self) -> str:
+        """Say what differs, in the class names the annotation tool shows."""
+        return _describe_count_difference(self.missing, self.extra)
 
 
 @dataclass(frozen=True)
@@ -133,6 +169,19 @@ class _PendingLabelInspection:
     status: str
     label_text: str = ""
     detail: str = ""
+    missing: dict[str, int] | None = None
+    extra: dict[str, int] | None = None
+
+
+@dataclass(frozen=True)
+class _JobRow:
+    """One pending row of the current job with its files and its state."""
+
+    row: dict[str, str]
+    sample_id: str
+    image_path: Path | None
+    label_path: Path | None
+    inspection: _PendingLabelInspection
 
 
 @dataclass(frozen=True)
@@ -146,6 +195,7 @@ class _PlannedPromotion:
     output_label: Path
     label_text: str
     ready_row: dict[str, str]
+    boxes_changed: bool
 
 
 def configure_pending_workspace(
@@ -191,6 +241,12 @@ def configure_pending_job_workspace(
     backward compatibility.  Schema-v3 jobs receive copies of only their
     currently pending images, preventing historical queues from appearing in
     the same LabelImg session.
+
+    They also receive a label folder of their own. LabelImg pairs a label with
+    its image by file name, and the job's images are named after the required
+    correction, so in the shared folder it would neither show the draft nor
+    save where promotion reads. :func:`reconcile_pending_label_sidecars` brings
+    saved labels back under the managed name.
     """
     root = Path(dataset_root).expanduser().resolve()
     shared_images, labels_dir, classes_file = configure_pending_workspace(
@@ -212,6 +268,7 @@ def configure_pending_job_workspace(
     pending_manifest = root / "review_pending" / "manifest.csv"
     pending_rows = _read_csv(pending_manifest)
     desired_sources: dict[str, Path] = {}
+    drafts: dict[str, Path | None] = {}
     for row in pending_rows:
         sample_id = str(row.get("sample_id") or row.get("image_sha256") or "")
         if sample_id not in scope:
@@ -220,9 +277,14 @@ def configure_pending_job_workspace(
             row.get("output_image"), shared_images, field_name="output_image"
         )
         if source is not None and source.is_file():
-            desired_sources[workspace_image_name(row, source)] = source
+            name = workspace_image_name(row, source)
+            desired_sources[name] = source
+            drafts[f"{Path(name).stem}.txt"] = _pending_label_path(
+                row, source, labels_dir
+            )
 
     workspace = handoff.parent / "annotation_images"
+    tool_labels = handoff.parent / "annotation_labels"
     workspace.mkdir(parents=True, exist_ok=True)
     with _target_lock(root):
         for candidate in workspace.iterdir():
@@ -238,7 +300,88 @@ def configure_pending_job_workspace(
                 destination
             ) != _sha256_file(source):
                 _copy_atomic(source, destination)
-    return workspace, labels_dir, classes_file
+        _prepare_tool_labels(tool_labels, class_names, drafts)
+    return workspace, tool_labels, classes_file
+
+
+def _prepare_tool_labels(
+    tool_labels: Path, class_names: list[str], drafts: dict[str, Path | None]
+) -> None:
+    """Give each job image its current label, keeping what the operator saved.
+
+    Args:
+        tool_labels: Folder LabelImg opens and saves labels in.
+        class_names: Ordered YOLO class names.
+        drafts: Managed label path by the label name LabelImg uses.
+    """
+    tool_labels.mkdir(parents=True, exist_ok=True)
+    _write_text_atomic(tool_labels / "classes.txt", "\n".join(class_names) + "\n")
+    synced = _read_synced_labels(tool_labels)
+    for leftover in tool_labels.glob("*.txt"):
+        if leftover.name != "classes.txt" and leftover.name not in drafts:
+            leftover.unlink()
+            _verification_receipt_path(leftover).unlink(missing_ok=True)
+            synced.pop(_sync_key(leftover), None)
+    for name, managed in drafts.items():
+        label = tool_labels / name
+        if (
+            managed is not None
+            and managed.is_file()
+            and not _saved_in_tool(label, managed, synced)
+        ):
+            _copy_to_tool(managed, label, synced)
+    _write_synced_labels(tool_labels, synced)
+
+
+def _copy_to_tool(managed: Path, label: Path, synced: dict[str, str]) -> None:
+    """Show the managed label in LabelImg and remember that nobody saved it."""
+    digest = _sha256_file(managed)
+    if not label.is_file() or _sha256_file(label) != digest:
+        _copy_atomic(managed, label)
+    _verification_receipt_path(label).unlink(missing_ok=True)
+    synced[_sync_key(label)] = digest
+
+
+def _saved_in_tool(label: Path, managed: Path, synced: dict[str, str]) -> bool:
+    """Return whether somebody saved this label, rather than only opening it.
+
+    Without a receipt, content that is neither what was last put there nor what
+    is managed now was saved too: the training window ended before it could
+    write the receipt.
+    """
+    if not label.is_file():
+        return False
+    if _has_matching_verification_receipt(label) or not managed.is_file():
+        return True
+    return _sha256_file(label) not in {synced.get(_sync_key(label)), _sha256_file(managed)}
+
+
+def _sync_key(label: Path) -> str:
+    return f"{label.parent.name}/{label.name}"
+
+
+def _read_synced_labels(tool_labels: Path) -> dict[str, str]:
+    """Return the label contents this job already exchanged with the queue.
+
+    A damaged record only costs the memory of which labels were seen before, so
+    it must not stop the job.
+    """
+    path = tool_labels / SYNCED_LABELS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return {str(name): str(digest) for name, digest in payload["labels"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("Ignoring the unreadable label sync record %s: %s", path, exc)
+        return {}
+
+
+def _write_synced_labels(tool_labels: Path, synced: dict[str, str]) -> None:
+    _write_json_atomic(
+        tool_labels / SYNCED_LABELS_FILE,
+        {"schema_version": 1, "labels": dict(sorted(synced.items()))},
+    )
 
 
 def workspace_image_name(row: dict[str, str], source: Path) -> str:
@@ -260,13 +403,18 @@ def reconcile_pending_label_sidecars(
     class_names: list[str],
     handoff_path: str | Path,
 ) -> int:
-    """Import LabelImg labels accidentally saved beside job input images.
+    """Import the labels saved in LabelImg under the names promotion reads.
 
-    Some LabelImg builds ignore their configured output directory and create a
-    YOLO ``.txt`` beside the input image.  Only sidecars owned by the current
+    They come from the job's own label folder. Some LabelImg builds ignore
+    their configured output directory and create a YOLO ``.txt`` beside the
+    input image; those are taken as well.  Only labels owned by the current
     handoff are accepted.  Every candidate is validated before any destination
     is changed, then copied atomically into ``review_pending/labels`` with an
     explicit verification receipt.  Source sidecars remain as audit evidence.
+
+    Of several saved labels for one image the latest wins, also over a label
+    another job saved later. A label is imported once: a draft that was only
+    opened, or a file imported before, never replaces newer work.
 
     Returns:
         Number of job-owned sidecars reconciled into the managed label folder.
@@ -275,18 +423,23 @@ def reconcile_pending_label_sidecars(
         raise PendingAnnotationError("The annotation class list is empty or invalid.")
     root = Path(dataset_root).expanduser().resolve()
     handoff = Path(handoff_path).expanduser().resolve()
-    workspace, labels_dir, _classes_file = configure_pending_job_workspace(
+    workspace, tool_labels, _classes_file = configure_pending_job_workspace(
         root, class_names, handoff
     )
     workspace = workspace.resolve()
-    labels_dir = labels_dir.resolve()
+    tool_labels = tool_labels.resolve()
+    labels_dir = (root / "review_pending" / "labels").resolve()
     pending_manifest = root / "review_pending" / "manifest.csv"
     rows = _read_csv(pending_manifest)
     scope = _handoff_pending_scope(handoff, root) if handoff.is_file() else None
     shared_images = (root / "review_pending" / "images").resolve()
+    has_tool_labels = tool_labels != labels_dir
 
     with _target_lock(root):
-        reconciliations: list[tuple[Path, str]] = []
+        synced = _read_synced_labels(tool_labels) if has_tool_labels else {}
+        reconciliations: list[tuple[Path, str, Path]] = []
+        seen: dict[str, str] = {}
+        shown: list[tuple[Path, Path]] = []
         for row in rows:
             sample_id = str(row.get("sample_id") or row.get("image_sha256") or "")
             if scope is not None and sample_id not in scope:
@@ -296,50 +449,95 @@ def reconcile_pending_label_sidecars(
             )
             if image_path is None:
                 continue
-            # Accept the legacy un-prefixed name too, so a job that was already
-            # open when this naming changed does not lose saved work.
-            candidates = [
-                workspace / f"{Path(workspace_image_name(row, image_path)).stem}.txt",
-                workspace / f"{image_path.stem}.txt",
-            ]
-            sidecar = next(
-                (candidate for candidate in candidates if candidate.is_file()), None
-            )
-            if sidecar is None:
-                continue
-            resolved_sidecar = sidecar.resolve()
-            if resolved_sidecar.parent != workspace:
-                raise PendingAnnotationError(
-                    f"Unsafe LabelImg sidecar path: {resolved_sidecar}"
-                )
             destination = _pending_label_path(row, image_path, labels_dir)
             if destination is None:
                 raise PendingAnnotationError(
                     f"Pending label destination is invalid for {image_path.name}."
                 )
-            label_text = resolved_sidecar.read_text(encoding="utf-8")
-            errors = validate_yolo_label_text(label_text, len(class_names))
-            if errors:
+            label_name = f"{Path(workspace_image_name(row, image_path)).stem}.txt"
+            # Accept the legacy un-prefixed name too, so a job that was already
+            # open when this naming changed does not lose saved work.
+            saved = _labels_not_yet_seen(
+                (workspace / label_name, workspace / f"{image_path.stem}.txt"), synced
+            )
+            tool_label = tool_labels / label_name
+            if has_tool_labels and _saved_in_tool(tool_label, destination, synced):
+                saved[tool_label] = _sha256_file(tool_label)
+            if not saved:
+                continue
+            seen.update({_sync_key(path): digest for path, digest in saved.items()})
+            shown.append((destination, tool_label))
+            sidecar = max(saved, key=lambda path: path.stat().st_mtime_ns)
+            if _holds_a_later_save(destination, sidecar):
+                continue
+            if sidecar.resolve().parent not in {workspace, tool_labels}:
                 raise PendingAnnotationError(
-                    f"Invalid annotation {resolved_sidecar.name}: "
-                    + "; ".join(errors[:5])
+                    f"Unsafe LabelImg sidecar path: {sidecar.resolve()}"
                 )
-            review_label = str(row.get("review_label") or "").strip().lower()
-            reason = str(row.get("reason") or "").strip().lower()
-            if not label_text.strip() and (
-                review_label == "false_negative"
-                or reason == "missed_detection_requires_box_annotation"
-            ):
-                raise PendingAnnotationError(
-                    f"漏檢影像 {image_path.name} 尚未框出目標。"
-                    "請在標註工具至少畫一個正確框並儲存。"
-                )
-            reconciliations.append((destination, label_text))
+            label_text = _read_saved_label(sidecar, row, image_path, class_names)
+            reconciliations.append((destination, label_text, sidecar))
 
-        for destination, label_text in reconciliations:
-            _write_text_atomic(destination, label_text)
-            record_label_verification(destination, labels_dir)
+        for destination, label_text, sidecar in reconciliations:
+            _import_saved_label(sidecar, label_text, destination)
+        if has_tool_labels:
+            synced.update(seen)
+            for destination, tool_label in shown:
+                _copy_to_tool(destination, tool_label, synced)
+            _write_synced_labels(tool_labels, synced)
         return len(reconciliations)
+
+
+def _labels_not_yet_seen(
+    candidates: tuple[Path, ...], synced: dict[str, str]
+) -> dict[Path, str]:
+    """Return the existing labels with their content hash, without the known ones."""
+    digests = {path: _sha256_file(path) for path in candidates if path.is_file()}
+    return {
+        path: digest
+        for path, digest in digests.items()
+        if digest != synced.get(_sync_key(path))
+    }
+
+
+def _holds_a_later_save(managed: Path, sidecar: Path) -> bool:
+    """Return whether the queue already has a label somebody saved after this one."""
+    return (
+        managed.is_file()
+        and managed.stat().st_mtime_ns > sidecar.stat().st_mtime_ns
+        and _has_matching_verification_receipt(managed)
+    )
+
+
+def _import_saved_label(sidecar: Path, label_text: str, managed: Path) -> None:
+    """Take over one saved label together with the proof that it was saved."""
+    saved_at = sidecar.stat().st_mtime_ns
+    _write_text_atomic(managed, label_text)
+    # Keep the time it was saved, so another job can tell which label is newer.
+    os.utime(managed, ns=(saved_at, saved_at))
+    record_label_verification(managed, managed.parent)
+
+
+def _read_saved_label(
+    sidecar: Path, row: dict[str, str], image_path: Path, class_names: list[str]
+) -> str:
+    """Return one saved label, refusing content that must not enter the queue."""
+    label_text = sidecar.read_text(encoding="utf-8")
+    errors = validate_yolo_label_text(label_text, len(class_names))
+    if errors:
+        raise PendingAnnotationError(
+            f"Invalid annotation {sidecar.name}: " + "; ".join(errors[:5])
+        )
+    review_label = str(row.get("review_label") or "").strip().lower()
+    reason = str(row.get("reason") or "").strip().lower()
+    if not label_text.strip() and (
+        review_label == "false_negative"
+        or reason == "missed_detection_requires_box_annotation"
+    ):
+        raise PendingAnnotationError(
+            f"漏檢影像 {image_path.name} 尚未框出目標。"
+            "請在標註工具至少畫一個正確框並儲存。"
+        )
+    return label_text
 
 
 def inspect_pending_annotation_progress(
@@ -350,45 +548,188 @@ def inspect_pending_annotation_progress(
     """Return progress using the same safety rules as pending promotion."""
     if not class_names or any(not str(name).strip() for name in class_names):
         raise PendingAnnotationError("The annotation class list is empty or invalid.")
-    root = Path(dataset_root).expanduser().resolve()
-    handoff = Path(handoff_path).expanduser().resolve()
-    pending_manifest = root / "review_pending" / "manifest.csv"
-    rows = _read_csv(pending_manifest)
-    scope = _handoff_pending_scope(handoff, root) if handoff.is_file() else None
+    job_rows = _inspect_job_rows(
+        Path(dataset_root).expanduser().resolve(),
+        class_names,
+        Path(handoff_path).expanduser().resolve(),
+    )
+    pending_items = [
+        PendingProgressItem(
+            item.image_path.name
+            if item.image_path is not None
+            else f"review_{item.sample_id}.jpg",
+            item.inspection.status,
+            item.inspection.detail,
+        )
+        for item in job_rows
+        if item.inspection.status != "complete"
+    ]
+    return PendingAnnotationProgress(
+        total_count=len(job_rows),
+        completed_count=len(job_rows) - len(pending_items),
+        pending_items=tuple(sorted(pending_items, key=lambda item: item.image_name)),
+        unchecked_count=sum(not _expected_counts(item.row) for item in job_rows),
+    )
+
+
+def _inspect_job_rows(
+    root: Path, class_names: list[str], handoff: Path
+) -> list[_JobRow]:
+    """Classify every pending image that belongs to the current job."""
     images_dir = root / "review_pending" / "images"
     labels_dir = root / "review_pending" / "labels"
-    completed_count = 0
-    pending_items: list[PendingProgressItem] = []
-    total_count = 0
-    for row in rows:
+    scope = _handoff_pending_scope(handoff, root) if handoff.is_file() else None
+    confirmed = _confirmed_label_counts(handoff)
+    job_rows: list[_JobRow] = []
+    for row in _read_csv(root / "review_pending" / "manifest.csv"):
         sample_id = str(row.get("sample_id") or row.get("image_sha256") or "")
         if scope is not None and sample_id not in scope:
             continue
-        total_count += 1
         image_path = _managed_path(
             row.get("output_image"), images_dir, field_name="output_image"
         )
-        image_name = (
-            image_path.name if image_path is not None else f"review_{sample_id}.jpg"
-        )
+        label_path = None
         if image_path is None or not image_path.is_file():
-            pending_items.append(
-                PendingProgressItem(image_name, "missing_image", "找不到待標註圖片")
+            inspection = _PendingLabelInspection(
+                "missing_image", detail="找不到待標註圖片"
             )
-            continue
-        label_path = _pending_label_path(row, image_path, labels_dir)
-        inspection = _inspect_pending_label(row, label_path, len(class_names))
-        if inspection.status == "complete":
-            completed_count += 1
-            continue
-        pending_items.append(
-            PendingProgressItem(image_name, inspection.status, inspection.detail)
+        else:
+            label_path = _pending_label_path(row, image_path, labels_dir)
+            inspection = _inspect_pending_label(
+                row, label_path, class_names, confirmed
+            )
+        job_rows.append(_JobRow(row, sample_id, image_path, label_path, inspection))
+    return job_rows
+
+
+def find_label_count_mismatches(
+    dataset_root: str | Path,
+    class_names: list[str],
+    handoff_path: str | Path,
+) -> tuple[LabelCountMismatch, ...]:
+    """Return the job's saved labels that need a decision before promotion.
+
+    Labels saved beside the image are imported first, because promotion will do
+    the same and must not meet a difference nobody was asked about.
+    """
+    root = Path(dataset_root).expanduser().resolve()
+    handoff = Path(handoff_path).expanduser().resolve()
+    reconcile_pending_label_sidecars(root, class_names, handoff)
+    return tuple(
+        LabelCountMismatch(
+            sample_id=item.sample_id,
+            image_path=item.image_path,
+            label_path=item.label_path,
+            label_text=item.inspection.label_text,
+            label_sha256=_sha256_file(item.label_path),
+            missing=item.inspection.missing or {},
+            extra=item.inspection.extra or {},
         )
-    return PendingAnnotationProgress(
-        total_count=total_count,
-        completed_count=completed_count,
-        pending_items=tuple(sorted(pending_items, key=lambda item: item.image_name)),
+        for item in _inspect_job_rows(root, class_names, handoff)
+        if item.inspection.status == "count_mismatch"
+        and item.image_path is not None
+        and item.label_path is not None
     )
+
+
+def confirm_label_counts(
+    mismatch: LabelCountMismatch, handoff_path: str | Path
+) -> None:
+    """Record that the board really looks like this label.
+
+    The entry holds for exactly this label content: saving other boxes later
+    brings the question back.
+
+    Raises:
+        PendingAnnotationError: If the label changed since it was shown.
+    """
+    if _sha256_file(mismatch.label_path) != mismatch.label_sha256:
+        raise PendingAnnotationError(
+            f"標註在詢問期間已經改過，請重新檢查：{mismatch.label_path.name}"
+        )
+    entry = {
+        "confirmed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "sample_id": mismatch.sample_id,
+        "label_name": mismatch.label_path.name,
+        "label_sha256": mismatch.label_sha256,
+        "missing": mismatch.missing,
+        "extra": mismatch.extra,
+    }
+    _append_job_entries(
+        Path(handoff_path).expanduser().resolve().parent / COUNT_CONFIRMATION_LOG,
+        [entry],
+    )
+
+
+def _confirmed_label_counts(handoff: Path) -> frozenset[tuple[str, str]]:
+    """Return the (sample, label content) pairs somebody decided to keep."""
+    return _read_job_entries(handoff.parent / COUNT_CONFIRMATION_LOG)
+
+
+def corrected_sample_ids(handoff_path: str | Path) -> frozenset[str]:
+    """Return the samples of this job whose boxes a person changed.
+
+    Raises:
+        PendingAnnotationError: If the record exists but cannot be read.
+    """
+    log = Path(handoff_path).expanduser().resolve().parent / CORRECTION_LOG
+    return frozenset(sample_id for sample_id, _label in _read_job_entries(log))
+
+
+def _record_corrections(
+    planned: list[_PlannedPromotion], handoff: Path
+) -> None:
+    """Note which labels are a person's work, not the model's own boxes.
+
+    The manifest keeps the operator's verdict, and 確認 NG is also the verdict
+    of a board whose missing box was then added.
+    """
+    _append_job_entries(
+        handoff.parent / CORRECTION_LOG,
+        [
+            {
+                "corrected_at": datetime.now(timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+                "sample_id": promotion.sample_id,
+                "label_sha256": _sha256_file(promotion.pending_label),
+            }
+            for promotion in planned
+            if promotion.boxes_changed
+        ],
+    )
+
+
+def _append_job_entries(log: Path, entries: list[dict[str, Any]]) -> None:
+    if not entries:
+        return
+    last_line_cut_off = log.is_file() and log.read_bytes()[-1:] not in {b"", b"\n"}
+    with log.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n" if last_line_cut_off else "")
+        for entry in entries:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _read_job_entries(log: Path) -> frozenset[tuple[str, str]]:
+    """Return the (sample, label content) pairs of one job record.
+
+    A line that was cut off says nothing, so it is skipped instead of stopping
+    the job: a count is asked about again, a correction does not count as one.
+    """
+    if not log.is_file():
+        return frozenset()
+    try:
+        lines = log.read_bytes().splitlines()
+    except OSError as exc:
+        raise PendingAnnotationError(f"補標紀錄無法讀取：{log}: {exc}") from exc
+    entries: set[tuple[str, str]] = set()
+    for line in filter(None, lines):
+        try:
+            entry = json.loads(line)
+            entries.add((str(entry["sample_id"]), str(entry["label_sha256"])))
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.warning("Ignoring an unreadable line in %s: %s", log, exc)
+    return frozenset(entries)
 
 
 def promote_completed_pending(
@@ -418,6 +759,7 @@ def promote_completed_pending(
     with _target_lock(root):
         pending_rows = _read_csv(pending_manifest)
         pending_scope = _handoff_pending_scope(handoff, root)
+        confirmed_counts = _confirmed_label_counts(handoff)
         ready_manifest = root / "metadata" / "review_dataset_manifest.csv"
         ready_by_id = {
             str(row.get("sample_id") or row.get("image_sha256") or ""): row
@@ -444,8 +786,14 @@ def promote_completed_pending(
                 remaining.append(row)
                 continue
             label_path = _pending_label_path(row, image_path, labels_dir)
-            inspection = _inspect_pending_label(row, label_path, len(class_names))
-            if inspection.status in {"missing_label", "unchanged_draft"}:
+            inspection = _inspect_pending_label(
+                row, label_path, class_names, confirmed_counts
+            )
+            if inspection.status in {
+                "missing_label",
+                "unchanged_draft",
+                "count_mismatch",
+            }:
                 remaining.append(row)
                 continue
             if inspection.status == "invalid_label":
@@ -518,11 +866,13 @@ def promote_completed_pending(
                         "class_map_json": str(row.get("class_map_json") or "{}"),
                         "class_schema_hash": _class_schema_hash(class_names),
                     },
+                    boxes_changed=_label_changed_since_handoff(row, label_path),
                 )
             )
 
         # Phase 2: publish the validated evidence. A failure here leaves the
         # pending queue untouched, so the whole job is simply retried.
+        _record_corrections(planned, handoff)
         if planned:
             (root / "raw" / "images").mkdir(parents=True, exist_ok=True)
             (root / "raw" / "labels").mkdir(parents=True, exist_ok=True)
@@ -649,35 +999,110 @@ def _pending_label_path(
     return labels_dir / f"{image_path.stem}.txt"
 
 
+def _expected_counts(row: dict[str, str]) -> dict[str, int]:
+    """Return the product's part counts, or nothing when the job has none.
+
+    Jobs created before the counts were recorded, and products that list no
+    expected parts, leave the field empty and keep working unchecked.
+    """
+    text = str(row.get("expected_class_counts_json") or "").strip()
+    if not text:
+        return {}
+    try:
+        counts = json.loads(text)
+    except json.JSONDecodeError:
+        counts = None
+    if not isinstance(counts, dict) or any(
+        type(count) is not int or count < 1 for count in counts.values()
+    ):
+        raise PendingAnnotationError(
+            f"產品應有數量的紀錄損壞（樣本 {row.get('sample_id')}）：{text}"
+        )
+    return {str(name): count for name, count in counts.items()}
+
+
+def _count_difference(
+    row: dict[str, str], label_text: str, class_names: list[str]
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Return which boxes the label lacks and which it has too many of."""
+    expected = Counter(_expected_counts(row))
+    # An operator who states that no part is in view has answered already.
+    declared_empty = (
+        str(row.get("review_label") or "").strip().lower() == "verified_empty"
+        and not label_text.strip()
+    )
+    if not expected or declared_empty:
+        return {}, {}
+    actual = Counter(
+        str(class_names[int(line.split()[0])])
+        for line in label_text.splitlines()
+        if line.strip()
+    )
+    return dict(sorted((expected - actual).items())), dict(
+        sorted((actual - expected).items())
+    )
+
+
+def _describe_count_difference(missing: dict[str, int], extra: dict[str, int]) -> str:
+    return "；".join(
+        f"{word} " + "、".join(f"{name} {count} 個" for name, count in counts.items())
+        for word, counts in (("少", missing), ("多", extra))
+        if counts
+    )
+
+
 def _inspect_pending_label(
-    row: dict[str, str], label_path: Path | None, num_classes: int
+    row: dict[str, str],
+    label_path: Path | None,
+    class_names: list[str],
+    confirmed_counts: Collection[tuple[str, str]],
 ) -> _PendingLabelInspection:
     """Classify one label with the exact criteria used by promotion."""
     if label_path is None or not label_path.is_file():
         return _PendingLabelInspection(
             "missing_label", detail="尚未建立或儲存標籤檔"
         )
-    if not _label_changed_since_handoff(row, label_path):
+    review_label = str(row.get("review_label") or "").strip().lower()
+    reason = str(row.get("reason") or "").strip().lower()
+    unchanged = not _label_changed_since_handoff(row, label_path)
+    # LabelImg cannot save a label nobody changed. A draft whose boxes were
+    # already confirmed therefore gets the count question without a save.
+    if unchanged and reason != LABEL_COUNT_REASON:
         return _PendingLabelInspection(
-            "unchanged_draft", detail="預填框尚未修改或按 Ctrl+S 確認"
+            "unchanged_draft", detail=UNCHANGED_DRAFT_DETAIL
         )
     try:
         label_text = label_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return _PendingLabelInspection("invalid_label", detail=str(exc))
-    errors = validate_yolo_label_text(label_text, num_classes)
+    errors = validate_yolo_label_text(label_text, len(class_names))
     if errors:
         return _PendingLabelInspection(
             "invalid_label", label_text, "; ".join(errors[:5])
         )
-    review_label = str(row.get("review_label") or "").strip().lower()
-    reason = str(row.get("reason") or "").strip().lower()
     if not label_text.strip() and (
         review_label == "false_negative"
         or reason == "missed_detection_requires_box_annotation"
     ):
         return _PendingLabelInspection(
             "missing_required_box", label_text, "漏檢目標尚未畫框"
+        )
+    missing, extra = _count_difference(row, label_text, class_names)
+    sample_id = str(row.get("sample_id") or row.get("image_sha256") or "")
+    if (missing or extra) and (
+        sample_id,
+        _sha256_file(label_path),
+    ) not in confirmed_counts:
+        return _PendingLabelInspection(
+            "count_mismatch",
+            label_text,
+            "框數和產品設定不同：" + _describe_count_difference(missing, extra),
+            missing,
+            extra,
+        )
+    if unchanged and not (missing or extra):
+        return _PendingLabelInspection(
+            "unchanged_draft", detail=UNCHANGED_DRAFT_DETAIL
         )
     return _PendingLabelInspection("complete", label_text)
 

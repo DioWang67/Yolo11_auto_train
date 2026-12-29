@@ -461,6 +461,7 @@ class MainWindow(QMainWindow):
         self.annotation_panel = AnnotationPanel(manager=self.manager, parent=self)
         self.annotation_panel.message_logged.connect(self.log_message)
         self.annotation_panel.pending_ready.connect(self.apply_operator_handoff)
+        self.annotation_panel.pending_postponed.connect(self._pause_waiting_annotation)
         self.log_viewer.tabs.addTab(self.annotation_panel, "📝 圖像標註")
 
         # Tab 4: Config Editor
@@ -813,6 +814,7 @@ class MainWindow(QMainWindow):
                     message=f"等待完成 {target.pending_count} 張補標",
                     pending_count=target.pending_count,
                     progress=0,
+                    error="",
                 )
                 self.status_label.setText(
                     f"待標註：{target.product}/{target.area}（{target.pending_count} 張）"
@@ -1118,11 +1120,58 @@ class MainWindow(QMainWindow):
                 handled_control_request_id=request_id,
             )
             self._stop_operator_job_heartbeat()
+            self._clear_operator_job_process()
             self._operator_handoff = None
             self._operator_cancel_requested = False
             self._request_background_exit()
             return
         self._request_operator_pipeline_stop()
+
+    def _pause_waiting_annotation(self, error: str) -> None:
+        """End a hidden worker whose labels were left for later.
+
+        The inference GUI cannot resume a job while its worker is alive, and
+        nobody sees this window in the background. A visible window simply
+        stays open. Without a handoff the job was stopped already, which closes
+        the open question too; its status must stay as it is.
+
+        Args:
+            error: What failed, or empty if the operator just stopped there.
+        """
+        if not self._background_mode or self._operator_handoff is None:
+            return
+        # A stop request nobody read yet would stop the next resume instead.
+        self._refresh_operator_job_lease()
+        if self._operator_handoff is None:
+            return
+        self._publish_operator_status(
+            state="cancelled",
+            message="補標已暫停，按「開啟／繼續補標」接著做",
+            error=error,
+        )
+        self._stop_operator_job_heartbeat()
+        self._clear_operator_job_process()
+        self._operator_handoff = None
+        self._request_background_exit()
+
+    def _clear_operator_job_process(self) -> None:
+        """Take this process off the job, which someone may resume later.
+
+        Windows reuses process ids: one left behind can name a stranger, and
+        the inference GUI then keeps waiting for that program to end.
+        """
+        handoff = self._operator_handoff
+        if handoff is None:
+            return
+        try:
+            from picture_tool.operator_job import clear_operator_job_process
+
+            clear_operator_job_process(
+                handoff.status_path,
+                job_id=handoff.job_id or handoff.path.stem,
+            )
+        except RuntimeError as exc:
+            self.log_message(f"[WARNING] Unable to clear operator process lease: {exc}")
 
     def _release_operator_training_lock(self) -> None:
         """Release the product/station lifecycle lock when a job terminates."""
@@ -1302,21 +1351,7 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.manager.stop_pipeline()
-        if self._operator_handoff is not None:
-            try:
-                from picture_tool.operator_job import clear_operator_job_process
-
-                clear_operator_job_process(
-                    self._operator_handoff.status_path,
-                    job_id=(
-                        self._operator_handoff.job_id
-                        or self._operator_handoff.path.stem
-                    ),
-                )
-            except RuntimeError as exc:
-                self.log_message(
-                    f"[WARNING] Unable to clear operator process lease: {exc}"
-                )
+        self._clear_operator_job_process()
         self._stop_operator_job_heartbeat()
         super().closeEvent(event)
 
