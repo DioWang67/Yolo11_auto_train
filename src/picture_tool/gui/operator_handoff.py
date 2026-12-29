@@ -17,7 +17,11 @@ from typing import Any
 
 import yaml
 
-from picture_tool.pending_annotations import validate_yolo_label_text
+from picture_tool.pending_annotations import (
+    PendingAnnotationError,
+    corrected_sample_ids,
+    validate_yolo_label_text,
+)
 from picture_tool.station_rules import StationRules, parse_station_rules
 from picture_tool.train.finetune_recipe import (
     apply_colour_safe_augmentation,
@@ -1163,7 +1167,11 @@ def apply_handoff_to_config(
                     f"id {class_id} must be {class_name!r}."
                 )
     training_cfg["dataset_dir"] = str(target.dataset_root / "split")
-    feedback_summary = _summarize_operator_feedback(target)
+    try:
+        corrected_ids = corrected_sample_ids(handoff.path)
+    except PendingAnnotationError as exc:
+        raise OperatorHandoffError(str(exc)) from exc
+    feedback_summary = _summarize_operator_feedback(target, corrected_ids)
     feedback_summary["position_golden_count"] = len(
         position_goldens.all_sample_ids
     )
@@ -1871,8 +1879,14 @@ def find_deployed_training_weight(handoff: OperatorHandoff) -> Path | None:
     return versioned[0].resolve() if versioned else None
 
 
-def _summarize_operator_feedback(target: OperatorTarget) -> dict[str, int]:
-    """Count the submitted feedback types used to decide training eligibility."""
+def _summarize_operator_feedback(
+    target: OperatorTarget, corrected_ids: frozenset[str]
+) -> dict[str, int]:
+    """Count the submitted feedback types used to decide training eligibility.
+
+    ``corrected_ids`` are the samples whose boxes a person changed. A confirmed
+    NG among them teaches the model something, unlike one it already had right.
+    """
     submitted_ids = set(target.sample_ids)
     summary = {
         "submitted_count": len(submitted_ids),
@@ -1912,6 +1926,8 @@ def _summarize_operator_feedback(target: OperatorTarget) -> dict[str, int]:
             summary["verified_empty_count"] += 1
         elif review_label == "position_false_reject":
             summary["position_false_reject_count"] += 1
+        elif review_label == "confirmed_ng" and sample_id in corrected_ids:
+            summary["corrected_count"] += 1
         elif review_label == "confirmed_ng":
             summary["confirmed_count"] += 1
         else:

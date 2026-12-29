@@ -1,6 +1,9 @@
 import csv
 import hashlib
 import json
+import os
+import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -10,6 +13,9 @@ from picture_tool.pending_annotations import (
     PendingAnnotationError,
     configure_pending_job_workspace,
     configure_pending_workspace,
+    confirm_label_counts,
+    corrected_sample_ids,
+    find_label_count_mismatches,
     inspect_pending_annotation_progress,
     promote_completed_pending,
     reconcile_pending_label_sidecars,
@@ -152,7 +158,7 @@ def test_reconcile_imports_job_sidecar_into_managed_labels(tmp_path):
         label_baseline_sha256=baseline,
     )
     handoff = _scoped_handoff(tmp_path, dataset)
-    workspace, labels, _classes = configure_pending_job_workspace(
+    workspace, _tool_labels, _classes = configure_pending_job_workspace(
         dataset, ["Black", "Red"], handoff
     )
     sidecar = workspace / "review_sample1.txt"
@@ -163,6 +169,7 @@ def test_reconcile_imports_job_sidecar_into_managed_labels(tmp_path):
         dataset, ["Black", "Red"], handoff
     )
 
+    labels = dataset / "review_pending" / "labels"
     managed_label = labels / "review_sample1.txt"
     assert reconciled_count == 1
     assert managed_label.read_text(encoding="utf-8") == corrected
@@ -185,7 +192,7 @@ def test_reconcile_rejects_invalid_job_sidecar_without_overwriting_draft(tmp_pat
         label_baseline_sha256=baseline,
     )
     handoff = _scoped_handoff(tmp_path, dataset)
-    workspace, labels, _classes = configure_pending_job_workspace(
+    workspace, _tool_labels, _classes = configure_pending_job_workspace(
         dataset, ["Black", "Red"], handoff
     )
     (workspace / "review_sample1.txt").write_text(
@@ -195,6 +202,7 @@ def test_reconcile_rejects_invalid_job_sidecar_without_overwriting_draft(tmp_pat
     with pytest.raises(PendingAnnotationError, match="out of range"):
         reconcile_pending_label_sidecars(dataset, ["Black", "Red"], handoff)
 
+    labels = dataset / "review_pending" / "labels"
     assert (labels / "review_sample1.txt").read_text(encoding="utf-8") == draft
     assert not (labels / ".verified" / "review_sample1.json").exists()
 
@@ -352,7 +360,8 @@ def test_sidecar_written_under_the_task_name_is_still_reconciled(tmp_path):
     """LabelImg saves beside the renamed image; that label must still import."""
     dataset, handoff = _pending_case(tmp_path, None)
     scoped = _scoped_handoff(tmp_path, dataset)
-    workspace, labels, _classes = configure_pending_job_workspace(
+    labels = dataset / "review_pending" / "labels"
+    workspace, _tool_labels, _classes = configure_pending_job_workspace(
         dataset, ["Black", "Red"], scoped
     )
     assert [path.name for path in workspace.glob("*.jpg")] == [
@@ -376,7 +385,8 @@ def test_sidecar_saved_under_the_legacy_name_is_not_lost(tmp_path):
     """A job already open when the naming changed must keep its saved work."""
     dataset, handoff = _pending_case(tmp_path, None)
     scoped = _scoped_handoff(tmp_path, dataset)
-    workspace, labels, _classes = configure_pending_job_workspace(
+    labels = dataset / "review_pending" / "labels"
+    workspace, _tool_labels, _classes = configure_pending_job_workspace(
         dataset, ["Black", "Red"], scoped
     )
     (workspace / "review_sample1.txt").write_text(
@@ -645,7 +655,7 @@ def test_schema3_annotation_workspace_contains_only_job_owned_images(tmp_path):
     assert [path.name for path in workspace.glob("*.jpg")] == [
         "1-補框-review_sample1.jpg"
     ]
-    assert labels == dataset / "review_pending" / "labels"
+    assert labels == job_dir / "annotation_labels"
     progress = inspect_pending_annotation_progress(
         dataset, ["Black", "Red"], handoff
     )
@@ -660,3 +670,472 @@ def test_schema3_annotation_workspace_contains_only_job_owned_images(tmp_path):
     assert [path.name for path in workspace.glob("*.jpg")] == [
         "1-補框-review_sample2.jpg"
     ]
+
+
+# Two black wires and a red one: the counts the product is meant to have.
+EXPECTED = {"Black": 2, "Red": 1}
+COMPLETE = "0 0.2 0.5 0.1 0.2\n0 0.4 0.5 0.1 0.2\n1 0.6 0.5 0.1 0.2\n"
+MISSING_A_BLACK = "0 0.2 0.5 0.1 0.2\n1 0.6 0.5 0.1 0.2\n"
+WRONG_COLOUR = "0 0.2 0.5 0.1 0.2\n1 0.4 0.5 0.1 0.2\n1 0.6 0.5 0.1 0.2\n"
+CLASS_NAMES = ["Black", "Red"]
+
+
+def _counted_case(
+    tmp_path: Path,
+    label_text: str,
+    *,
+    expected: str = json.dumps(EXPECTED),
+    review_label: str = "confirmed_ng",
+    reason: str = "label_counts_differ_from_product",
+) -> tuple[Path, Path]:
+    """One saved label of a product whose part counts are known."""
+    dataset, handoff = _pending_case(
+        tmp_path,
+        label_text,
+        review_label=review_label,
+        reason=reason,
+        label_baseline_sha256="missing",
+    )
+    manifest = dataset / "review_pending" / "manifest.csv"
+    with manifest.open("r", encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    rows[0]["expected_class_counts_json"] = expected
+    with manifest.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=PENDING_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return dataset, handoff
+
+
+def _raw_labels(dataset: Path) -> list[Path]:
+    return list((dataset / "raw" / "labels").glob("*.txt"))
+
+
+def test_a_label_that_fits_the_product_is_promoted_without_a_question(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, COMPLETE)
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+@pytest.mark.parametrize(
+    ("label_text", "missing", "extra", "summary"),
+    [
+        (MISSING_A_BLACK, {"Black": 1}, {}, "少 Black 1 個"),
+        (WRONG_COLOUR, {"Black": 1}, {"Red": 1}, "少 Black 1 個；多 Red 1 個"),
+        (COMPLETE + "1 0.8 0.5 0.1 0.2\n", {}, {"Red": 1}, "多 Red 1 個"),
+        ("", {"Black": 2, "Red": 1}, {}, "少 Black 2 個、Red 1 個"),
+    ],
+    ids=["missing box", "wrong colour", "extra box", "every box deleted"],
+)
+def test_a_label_that_does_not_fit_waits_for_a_decision(
+    tmp_path, label_text, missing, extra, summary
+):
+    dataset, handoff = _counted_case(tmp_path, label_text)
+
+    report = promote_completed_pending(dataset, CLASS_NAMES, handoff)
+    progress = inspect_pending_annotation_progress(dataset, CLASS_NAMES, handoff)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+
+    assert (report.promoted_count, report.remaining_count) == (0, 1)
+    assert _raw_labels(dataset) == []
+    (item,) = progress.pending_items
+    assert item.status == "count_mismatch"
+    assert summary in item.detail
+    assert (mismatch.missing, mismatch.extra) == (missing, extra)
+    assert mismatch.summary == summary
+
+
+def test_a_confirmed_difference_trains_and_leaves_a_record(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+
+    confirm_label_counts(mismatch, handoff)
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+    (label,) = _raw_labels(dataset)
+    assert label.read_text(encoding="utf-8") == MISSING_A_BLACK
+    log = handoff.parent / "label_count_confirmations.jsonl"
+    (entry,) = [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+    assert entry["sample_id"] == "sample1"
+    assert entry["missing"] == {"Black": 1}
+    assert entry["extra"] == {}
+    assert entry["label_sha256"] == hashlib.sha256(
+        MISSING_A_BLACK.encode()
+    ).hexdigest()
+    assert entry["confirmed_at"].endswith("+00:00")
+
+
+@pytest.mark.parametrize("saved_again", [False, True])
+def test_changing_a_confirmed_label_asks_again(tmp_path, saved_again):
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    confirm_label_counts(mismatch, handoff)
+
+    mismatch.label_path.write_text(WRONG_COLOUR, encoding="utf-8", newline="")
+    if saved_again:
+        record_label_verification(mismatch.label_path, mismatch.label_path.parent)
+
+    (again,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    assert again.summary == "少 Black 1 個；多 Red 1 個"
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 0
+
+
+def test_a_decision_about_an_outdated_label_is_refused(tmp_path):
+    """The label may be saved again while the question is on screen."""
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    mismatch.label_path.write_text(WRONG_COLOUR, encoding="utf-8", newline="")
+
+    with pytest.raises(PendingAnnotationError, match="已經改過"):
+        confirm_label_counts(mismatch, handoff)
+
+    assert len(find_label_count_mismatches(dataset, CLASS_NAMES, handoff)) == 1
+
+
+def test_saving_the_same_label_keeps_the_decision(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    confirm_label_counts(mismatch, handoff)
+
+    record_label_verification(mismatch.label_path, mismatch.label_path.parent)
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+
+
+def _set_draft_baseline(dataset: Path, draft: str) -> None:
+    """Record the saved label as the generated draft nobody has touched."""
+    manifest = dataset / "review_pending" / "manifest.csv"
+    text = manifest.read_text(encoding="utf-8")
+    baseline = hashlib.sha256(draft.encode()).hexdigest()
+    manifest.write_text(text.replace(",missing,", f",{baseline},"), encoding="utf-8")
+
+
+def test_an_untouched_draft_with_a_known_fault_is_not_questioned_yet(tmp_path):
+    """The operator said the boxes are wrong; asking now would invite a blind yes."""
+    dataset, handoff = _counted_case(
+        tmp_path,
+        MISSING_A_BLACK,
+        review_label="wrong_box",
+        reason="box_geometry_requires_correction",
+    )
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    (item,) = inspect_pending_annotation_progress(
+        dataset, CLASS_NAMES, handoff
+    ).pending_items
+    assert item.status == "unchanged_draft"
+
+
+def test_a_board_that_really_lacks_a_part_needs_no_change_in_the_tool(tmp_path):
+    """LabelImg cannot save a label nobody changed, so the question comes anyway."""
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 0
+
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    confirm_label_counts(mismatch, handoff)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+def _corrections(handoff: Path) -> list[dict]:
+    log = handoff.parent / "label_corrections.jsonl"
+    if not log.is_file():
+        return []
+    return [json.loads(line) for line in log.read_text("utf-8").splitlines()]
+
+
+def test_boxes_a_person_changed_are_recorded_for_the_job(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, COMPLETE)
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+    (entry,) = _corrections(handoff)
+    assert entry["sample_id"] == "sample1"
+    assert entry["label_sha256"] == hashlib.sha256(COMPLETE.encode()).hexdigest()
+    assert datetime.fromisoformat(entry["corrected_at"]).tzinfo is not None
+    assert corrected_sample_ids(handoff) == {"sample1"}
+
+
+def test_a_draft_kept_as_it_was_is_not_a_correction(tmp_path):
+    """The boxes are still the model's own, so there is nothing new to learn."""
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    confirm_label_counts(mismatch, handoff)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+    assert _corrections(handoff) == []
+    assert corrected_sample_ids(handoff) == frozenset()
+
+
+def test_an_untouched_draft_without_expected_counts_still_waits(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK, expected="")
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 0
+
+
+def _tool_label(dataset: Path, handoff: Path) -> Path:
+    """The label file LabelImg opens and saves for the job's only image."""
+    workspace, tool_labels, _classes = configure_pending_job_workspace(
+        dataset, CLASS_NAMES, handoff
+    )
+    (image,) = workspace.glob("*.jpg")
+    return tool_labels / f"{image.stem}.txt"
+
+
+def test_the_tool_shows_the_draft_of_a_job_image(tmp_path):
+    dataset, _handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    handoff = _scoped_handoff(tmp_path, dataset)
+
+    label = _tool_label(dataset, handoff)
+
+    assert label.name == "6-核對框數-review_sample1.txt"
+    assert label.read_text(encoding="utf-8") == MISSING_A_BLACK
+    assert (label.parent / "classes.txt").read_text(encoding="utf-8") == "Black\nRed\n"
+
+
+@pytest.mark.parametrize("with_receipt", [True, False])
+def test_a_label_saved_in_the_tool_reaches_training(tmp_path, with_receipt):
+    """Without a receipt: the window was closed or crashed before it was written."""
+    dataset, _handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+    handoff = _scoped_handoff(tmp_path, dataset)
+    label = _tool_label(dataset, handoff)
+    label.write_text(COMPLETE, encoding="utf-8")
+    if with_receipt:
+        record_label_verification(label, label.parent)
+
+    # Opening the job again must not put the draft back over the saved work.
+    assert _tool_label(dataset, handoff).read_text(encoding="utf-8") == COMPLETE
+    report = promote_completed_pending(dataset, CLASS_NAMES, handoff)
+
+    assert report.promoted_count == 1
+    assert _raw_labels(dataset)[0].read_text(encoding="utf-8") == COMPLETE
+
+
+def test_a_draft_only_opened_in_the_tool_is_not_taken_as_saved(tmp_path):
+    dataset, _handoff = _counted_case(
+        tmp_path, COMPLETE, review_label="wrong_box", reason="box_geometry_requires_correction"
+    )
+    _set_draft_baseline(dataset, COMPLETE)
+    handoff = _scoped_handoff(tmp_path, dataset)
+    _tool_label(dataset, handoff)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 0
+
+
+def test_a_correction_after_going_back_replaces_the_first_one(tmp_path):
+    dataset, _handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    _set_draft_baseline(dataset, MISSING_A_BLACK)
+    handoff = _scoped_handoff(tmp_path, dataset)
+    label = _tool_label(dataset, handoff)
+    label.write_text(WRONG_COLOUR, encoding="utf-8")
+    record_label_verification(label, label.parent)
+    assert len(find_label_count_mismatches(dataset, CLASS_NAMES, handoff)) == 1
+
+    label = _tool_label(dataset, handoff)
+    assert label.read_text(encoding="utf-8") == WRONG_COLOUR
+    label.write_text(COMPLETE, encoding="utf-8")
+    record_label_verification(label, label.parent)
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+def test_a_label_saved_beside_the_image_is_compared_too(tmp_path):
+    dataset, _handoff = _counted_case(tmp_path, COMPLETE)
+    handoff = _scoped_handoff(tmp_path, dataset)
+    workspace, _labels, _classes = configure_pending_job_workspace(
+        dataset, CLASS_NAMES, handoff
+    )
+    (image,) = workspace.glob("*.jpg")
+    assert image.name.startswith("6-核對框數-")
+    image.with_suffix(".txt").write_text(MISSING_A_BLACK, encoding="utf-8")
+
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+
+    assert mismatch.summary == "少 Black 1 個"
+
+
+# Right number of boxes, but the operator reported them as wrong.
+SWAPPED = "1 0.2 0.5 0.1 0.2\n0 0.4 0.5 0.1 0.2\n0 0.6 0.5 0.1 0.2\n"
+
+
+def _swapped_case(tmp_path: Path) -> tuple[Path, Path]:
+    """A generated draft with the right counts that still needs correction."""
+    dataset, _handoff = _counted_case(
+        tmp_path,
+        SWAPPED,
+        review_label="wrong_class",
+        reason="wrong_class_requires_correction",
+    )
+    _set_draft_baseline(dataset, SWAPPED)
+    return dataset, _scoped_handoff(tmp_path, dataset)
+
+
+def _second_job(handoff: Path) -> Path:
+    """Another job that owns the same sample."""
+    job_dir = handoff.parent.parent / "job-second"
+    job_dir.mkdir()
+    payload = json.loads(handoff.read_text(encoding="utf-8"))
+    payload["status_path"] = str((job_dir / "status.json").resolve())
+    (job_dir / "status.json").write_text("{}", encoding="utf-8")
+    second = job_dir / "handoff.json"
+    second.write_text(json.dumps(payload), encoding="utf-8")
+    return second
+
+
+def _save_in_tool(label: Path, text: str, *, at_ns: int | None = None) -> None:
+    label.write_text(text, encoding="utf-8")
+    if at_ns is not None:
+        os.utime(label, ns=(at_ns, at_ns))
+    record_label_verification(label, label.parent)
+
+
+@pytest.mark.parametrize("checks_before", [0, 1, 2])
+def test_the_opened_draft_does_not_replace_a_label_saved_beside_the_image(
+    tmp_path, checks_before
+):
+    """Save As in LabelImg starts in the image folder."""
+    dataset, handoff = _swapped_case(tmp_path)
+    workspace, _labels, _classes = configure_pending_job_workspace(
+        dataset, CLASS_NAMES, handoff
+    )
+    (image,) = workspace.glob("*.jpg")
+    image.with_suffix(".txt").write_text(COMPLETE, encoding="utf-8")
+
+    for _check in range(checks_before):
+        find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    report = promote_completed_pending(dataset, CLASS_NAMES, handoff)
+
+    assert report.promoted_count == 1
+    assert _raw_labels(dataset)[0].read_text(encoding="utf-8") == COMPLETE
+
+
+def test_a_kept_label_beside_the_image_is_the_one_that_trains(tmp_path):
+    dataset, handoff = _swapped_case(tmp_path)
+    workspace, _labels, _classes = configure_pending_job_workspace(
+        dataset, CLASS_NAMES, handoff
+    )
+    (image,) = workspace.glob("*.jpg")
+    image.with_suffix(".txt").write_text(MISSING_A_BLACK, encoding="utf-8")
+
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    confirm_label_counts(mismatch, handoff)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+    assert _raw_labels(dataset)[0].read_text(encoding="utf-8") == MISSING_A_BLACK
+
+
+@pytest.mark.parametrize("beside_first", [True, False])
+def test_the_label_saved_last_wins_whichever_folder_it_is_in(tmp_path, beside_first):
+    dataset, handoff = _swapped_case(tmp_path)
+    label = _tool_label(dataset, handoff)
+    beside = handoff.parent / "annotation_images" / label.name
+    now = time.time_ns()
+    earlier, later = now + 1_000_000_000, now + 2_000_000_000
+    beside.write_text(MISSING_A_BLACK if beside_first else COMPLETE, encoding="utf-8")
+    beside_time = earlier if beside_first else later
+    os.utime(beside, ns=(beside_time, beside_time))
+    _save_in_tool(
+        label,
+        COMPLETE if beside_first else MISSING_A_BLACK,
+        at_ns=later if beside_first else earlier,
+    )
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert _tool_label(dataset, handoff).read_text(encoding="utf-8") == COMPLETE
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+    assert _raw_labels(dataset)[0].read_text(encoding="utf-8") == COMPLETE
+
+
+@pytest.mark.parametrize("older_job_was_saved", [False, True])
+def test_resuming_an_older_job_keeps_the_newer_correction(
+    tmp_path, older_job_was_saved
+):
+    dataset, older = _swapped_case(tmp_path)
+    newer = _second_job(older)
+    older_label = _tool_label(dataset, older)
+    now = time.time_ns()
+    if older_job_was_saved:
+        # The window ended before this one was taken over.
+        _save_in_tool(older_label, MISSING_A_BLACK, at_ns=now + 1_000_000_000)
+    _save_in_tool(_tool_label(dataset, newer), COMPLETE, at_ns=now + 2_000_000_000)
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, newer) == ()
+
+    assert _tool_label(dataset, older).parent == older_label.parent
+    report = promote_completed_pending(dataset, CLASS_NAMES, older)
+
+    assert report.promoted_count == 1
+    assert _raw_labels(dataset)[0].read_text(encoding="utf-8") == COMPLETE
+
+
+def test_reopening_an_older_job_shows_the_newer_correction(tmp_path):
+    dataset, older = _swapped_case(tmp_path)
+    newer = _second_job(older)
+    _tool_label(dataset, older)
+    _save_in_tool(_tool_label(dataset, newer), COMPLETE)
+    find_label_count_mismatches(dataset, CLASS_NAMES, newer)
+
+    assert _tool_label(dataset, older).read_text(encoding="utf-8") == COMPLETE
+
+
+def test_a_damaged_sync_record_neither_blocks_nor_verifies_a_draft(tmp_path, caplog):
+    dataset, handoff = _swapped_case(tmp_path)
+    label = _tool_label(dataset, handoff)
+    (label.parent / ".synced.json").write_text("{", encoding="utf-8")
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 0
+    assert ".synced.json" in caplog.text
+
+
+@pytest.mark.parametrize("damaged", ['{"sample_id": "sam', "[]", "{}", "\udcff"])
+def test_a_half_written_decision_is_asked_again_and_blocks_nothing(
+    tmp_path, damaged, caplog
+):
+    """Power can fail while a line is appended."""
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK)
+    log = handoff.parent / "label_count_confirmations.jsonl"
+    log.write_bytes(damaged.encode("utf-8", "surrogateescape"))
+
+    (mismatch,) = find_label_count_mismatches(dataset, CLASS_NAMES, handoff)
+    assert log.name in caplog.text
+    confirm_label_counts(mismatch, handoff)
+
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+def test_jobs_without_expected_counts_work_as_before_and_are_reported(tmp_path):
+    dataset, handoff = _counted_case(tmp_path, MISSING_A_BLACK, expected="")
+
+    progress = inspect_pending_annotation_progress(dataset, CLASS_NAMES, handoff)
+
+    assert progress.unchecked_count == 1
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+def test_an_explicitly_empty_background_is_not_questioned(tmp_path):
+    dataset, handoff = _counted_case(
+        tmp_path, "", review_label="verified_empty", reason="verified_background"
+    )
+
+    assert find_label_count_mismatches(dataset, CLASS_NAMES, handoff) == ()
+    assert promote_completed_pending(dataset, CLASS_NAMES, handoff).promoted_count == 1
+
+
+@pytest.mark.parametrize("damaged", ["{", "[]", '{"Black": "two"}', '{"Black": -1}'])
+def test_damaged_expected_counts_stop_the_promotion(tmp_path, damaged):
+    dataset, handoff = _counted_case(tmp_path, COMPLETE, expected=damaged)
+
+    with pytest.raises(PendingAnnotationError, match="sample1"):
+        promote_completed_pending(dataset, CLASS_NAMES, handoff)
+
+    assert _raw_labels(dataset) == []

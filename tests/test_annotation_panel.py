@@ -304,14 +304,44 @@ def test_operator_scan_uses_promotion_aware_progress(
     assert panel.annotation_progress_bar.value() == 33
     assert "review_first.jpg" in panel.annotation_unannotated_list.item(0).text()
     assert "Ctrl+S" in panel.annotation_unannotated_list.item(0).text()
+    assert "沒有檢查框數" not in text
+
+
+def test_operator_scan_says_how_many_labels_nobody_counted(
+    panel, qtbot, monkeypatch, tmp_path
+):
+    panel.set_operator_mode(True)
+    panel.operator_dataset_root = tmp_path / "data" / "Cable1" / "A"
+    panel.operator_handoff_path = tmp_path / "handoff.json"
+    panel.annotation_classes = ["Black", "Red"]
+    monkeypatch.setattr(
+        "picture_tool.gui.annotation_panel.inspect_pending_annotation_progress",
+        lambda *_args: PendingAnnotationProgress(
+            total_count=2, completed_count=2, pending_items=(), unchecked_count=2
+        ),
+    )
+
+    with qtbot.waitSignal(panel.message_logged):
+        panel._on_scan_completed(
+            {
+                "total_images": 2,
+                "annotated_images": 2,
+                "unannotated_images": [],
+                "annotated_images_list": [],
+                "progress_percent": 100.0,
+            }
+        )
+
+    assert "沒有檢查框數：2 張" in panel.annotation_stats_label.text()
+
 
 def test_on_scan_error(panel, qtbot, monkeypatch):
-    # Mock QMessageBox to avoid blocking
-    warning_mock = MagicMock()
-    monkeypatch.setattr("PyQt5.QtWidgets.QMessageBox.warning", warning_mock)
-    
+    """A hidden window must not own the box, or it opens under the inspection program."""
+    told = MagicMock()
+    monkeypatch.setattr(panel, "_tell_operator", told)
+
     with qtbot.waitSignal(panel.message_logged) as blocker:
         panel._on_scan_error("Something went wrong")
         
     assert blocker.args[0] == "[ERROR] Scan failed: Something went wrong"
-    warning_mock.assert_called_once()
+    told.assert_called_once()

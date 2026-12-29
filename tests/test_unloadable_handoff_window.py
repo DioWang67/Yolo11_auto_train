@@ -185,3 +185,155 @@ def test_engineering_start_keeps_hot_reload(gui, tmp_path, monkeypatch):
     assert gui.start_pipeline() is True
 
     assert captured == {"config_path": str(original), "reload_config": True}
+
+
+# -- the operator leaves the box-count question for later --------------------------------
+
+
+def _job_waiting_for_labels(tmp_path: Path, gui) -> Path:
+    from types import SimpleNamespace
+
+    job_dir = tmp_path / "data" / ".operator_handoff" / "jobs" / "job-3"
+    job_dir.mkdir(parents=True)
+    status_path = job_dir / "status.json"
+    status_path.write_text(
+        json.dumps({"schema_version": 1, "job_id": "job-3", "state": "waiting_annotation", "pending_count": 2}),
+        encoding="utf-8",
+    )
+    gui._operator_handoff_target = None
+    gui._operator_handoff = SimpleNamespace(status_path=status_path, job_id="job-3")
+    gui._start_operator_job_heartbeat()
+    return status_path
+
+
+@pytest.fixture()
+def exits(gui, monkeypatch):
+    codes: list[int] = []
+    monkeypatch.setattr(gui, "_request_background_exit", lambda exit_code=0: codes.append(exit_code))
+    return codes
+
+
+def test_a_question_left_open_ends_the_hidden_worker_and_stays_resumable(gui, tmp_path, exits):
+    """A hidden worker that keeps running could be neither seen nor resumed."""
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+
+    gui.annotation_panel.pending_postponed.emit("")
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert (status["state"], status["pending_count"]) == ("cancelled", 2)
+    assert "開啟／繼續補標" in status["message"]
+    assert exits == [0]
+    assert not gui._operator_heartbeat_timer.isActive()
+
+
+def test_a_job_paused_by_a_failure_says_what_failed(gui, tmp_path, exits):
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+
+    gui.annotation_panel.pending_postponed.emit("LabelImg exited with code 3")
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert status["state"] == "cancelled"
+    assert status["error"] == "LabelImg exited with code 3"
+    assert exits == [0]
+
+
+def test_a_question_left_open_in_a_visible_window_keeps_the_job(gui, tmp_path, exits):
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+
+    gui.annotation_panel.pending_postponed.emit("")
+
+    assert json.loads(status_path.read_text(encoding="utf-8"))["state"] == "waiting_annotation"
+    assert exits == []
+
+
+def test_a_stop_request_closing_the_question_keeps_its_own_status(gui, tmp_path, exits):
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+    gui._handle_operator_cancel_request("request-1", "2026-12-28T00:00:00+00:00")
+    stopped = status_path.read_text(encoding="utf-8")
+
+    gui.annotation_panel.pending_postponed.emit("")
+
+    assert status_path.read_text(encoding="utf-8") == stopped
+    assert exits == [0]
+
+
+def _owner(status_path: Path) -> tuple[int, str]:
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    return status["training_process_id"], status["training_process_host"]
+
+
+def test_a_paused_job_no_longer_names_the_finished_worker(gui, tmp_path, exits):
+    """Windows reuses process ids; a stranger's id would block the resume."""
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+    assert _owner(status_path)[0] == os.getpid()
+
+    gui.annotation_panel.pending_postponed.emit("")
+
+    assert _owner(status_path) == (0, "")
+
+
+def test_a_safely_stopped_job_no_longer_names_the_finished_worker(gui, tmp_path, exits):
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+
+    gui._handle_operator_cancel_request("request-1", "2026-12-28T00:00:00+00:00")
+
+    assert _owner(status_path) == (0, "")
+
+
+def test_a_stop_request_nobody_read_yet_does_not_stop_the_next_resume(gui, tmp_path, exits):
+    gui._background_mode = True
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+    status_path.with_name("control.json").write_text(
+        json.dumps(
+            {
+                "job_id": "job-3",
+                "request_id": "request-1",
+                "action": "cancel",
+                "requested_at": "2026-12-28T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    gui.annotation_panel.pending_postponed.emit("")
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert (status["state"], status["pending_count"]) == ("cancelled", 2)
+    assert status["handled_control_request_id"] == "request-1"
+    assert exits == [0]
+
+
+def test_resuming_the_labels_clears_the_failure_that_paused_them(gui, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from picture_tool.gui import operator_handoff
+
+    status_path = _job_waiting_for_labels(tmp_path, gui)
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    status.update(state="cancelled", error="LabelImg exited with code 3")
+    status_path.write_text(json.dumps(status), encoding="utf-8")
+    target = SimpleNamespace(
+        product="Cable1", area="A", dataset_root=tmp_path, sample_ids=("a", "b"), ready_count=0, pending_count=2
+    )
+    options = SimpleNamespace(epochs=20, augmentations_per_image=0, batch=8, imgsz=640)
+    handoff = SimpleNamespace(
+        path=status_path.with_name("handoff.json"),
+        status_path=status_path,
+        job_id="job-3",
+        selected_target=target,
+        training_options=options,
+    )
+    monkeypatch.setattr(operator_handoff, "load_operator_handoff", lambda *_a, **_k: handoff)
+    monkeypatch.setattr(operator_handoff, "apply_handoff_to_config", lambda config, _handoff: config)
+    monkeypatch.setattr(gui, "_start_approved_deploy", lambda _handoff: False)
+    monkeypatch.setattr(gui.annotation_panel, "configure_operator_pending", lambda *_a: None)
+
+    gui.apply_operator_handoff(handoff.path)
+
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    assert (status["state"], status["error"]) == ("waiting_annotation", "")

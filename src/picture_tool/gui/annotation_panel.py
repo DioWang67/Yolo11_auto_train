@@ -5,12 +5,15 @@ Maintains 100% visual consistency with the original implementation.
 """
 from __future__ import annotations
 
+from collections import Counter
+from enum import Enum
 from pathlib import Path
 from typing import List, Optional
 
 from PyQt5 import QtCore, QtGui
 from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtWidgets import (
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -29,6 +32,7 @@ from PyQt5.QtWidgets import (
 )
 
 from picture_tool.gui.annotation_tracker import AnnotationTracker
+from picture_tool.gui.label_count_dialog import GO_BACK, LabelCountDialog
 from picture_tool.gui.labelimg_launcher import LabelImgLauncher
 from picture_tool.gui.theme import (
     FONT_SIZE_HEADING,
@@ -40,10 +44,25 @@ from picture_tool.gui.theme import (
 from picture_tool.pending_annotations import (
     PendingAnnotationError,
     configure_pending_job_workspace,
+    confirm_label_counts,
+    find_label_count_mismatches,
     inspect_pending_annotation_progress,
     promote_completed_pending,
     record_label_verification,
 )
+
+
+#: Different reasons listed in the message of a hidden job.
+MAX_REASONS_IN_MESSAGE = 5
+HOW_TO_GO_ON = "之後在補訓進度按「開啟／繼續補標」接著做。"
+
+
+class _CountAnswers(Enum):
+    """What the operator decided about the labels that differ from the product."""
+
+    ALL_KEPT = "all_kept"
+    GOING_BACK = "going_back"
+    POSTPONED = "postponed"
 
 
 class AnnotationPanel(QWidget):
@@ -53,6 +72,8 @@ class AnnotationPanel(QWidget):
     """
     message_logged = pyqtSignal(str)
     pending_ready = pyqtSignal(str)
+    # The labels cannot go on now; carries the error, empty if there was none.
+    pending_postponed = pyqtSignal(str)
 
     def __init__(self, manager, parent=None):
         super().__init__(parent)
@@ -352,7 +373,7 @@ class AnnotationPanel(QWidget):
         if not self.operator_auto_launch_used:
             self.operator_instruction_label.setText(
                 "第 2 步：標註工具將自動開啟。請新增漏框、刪除錯框或修正類別；"
-                "若預填框確認正確也要按 Ctrl+S。關閉工具後系統會自動檢查。"
+                "預填的框本來就對時，也要動一下再按 Ctrl+S。關閉工具後系統會自動檢查。"
             )
             self.operator_auto_launch_used = True
             QtCore.QTimer.singleShot(300, self._launch_labelimg)
@@ -367,13 +388,19 @@ class AnnotationPanel(QWidget):
             QMessageBox.warning(self, "無待標註案件", "目前沒有推理系統交付的待標註案件。")
             return
         if tuple(self.annotation_classes) != self.operator_class_names:
-            QMessageBox.critical(
-                self,
+            self._stop_annotation(
                 "類別設定已變更",
                 "推理模型的類別名稱或順序不可在本次補標流程中修改。請重新載入訓練資料。",
             )
             return
         try:
+            answers = self._ask_about_label_counts(
+                self.operator_dataset_root, self.operator_handoff_path
+            )
+            if answers is _CountAnswers.POSTPONED:
+                self._postpone_operator_pending()
+                return
+            going_back = answers is _CountAnswers.GOING_BACK
             report = promote_completed_pending(
                 self.operator_dataset_root,
                 self.annotation_classes,
@@ -381,24 +408,14 @@ class AnnotationPanel(QWidget):
             )
             self._refresh_operator_workspace()
         except (OSError, PendingAnnotationError) as exc:
-            QMessageBox.critical(self, "標註資料未加入", str(exc))
+            self._stop_annotation("標註資料未加入", str(exc))
             return
         self._scan_annotation_progress()
         if report.promoted_count == 0:
-            if automatic:
-                self.complete_pending_btn.setVisible(True)
-                self.complete_pending_btn.setEnabled(True)
-                self.operator_instruction_label.setText(
-                    f"尚有 {report.remaining_count} 張未完成修正或儲存確認。"
-                    "下方會列出檔名與原因；請重新開啟標註工具處理。"
-                )
-                self.complete_pending_btn.setText("重新檢查已儲存標註")
+            if going_back:
+                QtCore.QTimer.singleShot(300, self._launch_labelimg)
                 return
-            QMessageBox.warning(
-                self,
-                "尚未完成",
-                f"沒有可加入的完整修正；仍有 {report.remaining_count} 張待處理。",
-            )
+            self._report_nothing_joined(report.remaining_count, automatic)
             return
         if not automatic:
             QMessageBox.information(
@@ -408,7 +425,133 @@ class AnnotationPanel(QWidget):
                 f"仍有 {report.remaining_count} 張待完成修正或確認。",
             )
         self.complete_pending_btn.setVisible(False)
+        if going_back:
+            # Loading the job again opens the tool for the labels that are left.
+            self.operator_auto_launch_used = False
         self.pending_ready.emit(str(report.handoff_path))
+        if report.remaining_count and not going_back:
+            self._leave_unfinished_labels(report.remaining_count)
+
+    def _report_nothing_joined(self, remaining_count: int, automatic: bool) -> None:
+        """Say that no label was finished, and what to do about it."""
+        if not automatic:
+            QMessageBox.warning(
+                self,
+                "尚未完成",
+                f"沒有可加入的完整修正；仍有 {remaining_count} 張待處理。",
+            )
+            return
+        self.complete_pending_btn.setVisible(True)
+        self.complete_pending_btn.setEnabled(True)
+        self.operator_instruction_label.setText(
+            f"尚有 {remaining_count} 張未完成修正或儲存確認。"
+            "下方會列出檔名與原因；請重新開啟標註工具處理。"
+        )
+        self.complete_pending_btn.setText("重新檢查已儲存標註")
+        self._leave_unfinished_labels(remaining_count)
+
+    def _works_unseen(self) -> bool:
+        """Whether this page is hidden, as while a job runs in the background."""
+        window = self.window()
+        return window is None or not window.isVisible()
+
+    def _tell_operator(
+        self, icon: QMessageBox.Icon, title: str, text: str
+    ) -> None:
+        """Show a message that a hidden page cannot bury.
+
+        A box owned by a window that is not shown opens underneath the
+        inspection program, and the job then waits for an unseen button.
+        """
+        unseen = self._works_unseen()
+        box = QMessageBox(
+            icon, title, text, QMessageBox.Ok, None if unseen else self
+        )
+        box.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, unseen)
+        box.exec_()
+
+    def _stop_annotation(self, title: str, error: str) -> None:
+        """Show why the labels cannot go on, and leave a job for later."""
+        if not self.operator_mode_enabled:
+            self._tell_operator(QMessageBox.Critical, title, error)
+            return
+        how_to_go_on = f"\n\n這批先暫停。{HOW_TO_GO_ON}" if self._works_unseen() else ""
+        self._tell_operator(QMessageBox.Critical, title, error + how_to_go_on)
+        self.pending_postponed.emit(error)
+
+    def _leave_unfinished_labels(self, remaining_count: int) -> None:
+        """Leave the rest of a hidden job for later; a visible page lists it."""
+        if not self._works_unseen():
+            return
+        self._tell_operator(
+            QMessageBox.Information,
+            "補標還沒完成",
+            f"還有 {remaining_count} 張沒有完成，這批先暫停，還沒開始訓練。\n"
+            f"{HOW_TO_GO_ON}\n\n{self._unfinished_reasons()}",
+        )
+        self.pending_postponed.emit("")
+
+    def _unfinished_reasons(self) -> str:
+        """Count the unfinished images of the job by what they still need."""
+        if self.operator_dataset_root is None or self.operator_handoff_path is None:
+            return ""
+        try:
+            items = inspect_pending_annotation_progress(
+                self.operator_dataset_root,
+                self.annotation_classes,
+                self.operator_handoff_path,
+            ).pending_items
+        except (OSError, PendingAnnotationError) as exc:
+            return str(exc)
+        reasons = Counter(item.detail for item in items).most_common()
+        listed = reasons[:MAX_REASONS_IN_MESSAGE]
+        lines = [f"{count} 張：{detail}" for detail, count in listed]
+        not_listed = len(items) - sum(count for _detail, count in listed)
+        if not_listed:
+            lines.append(f"…另外 {not_listed} 張")
+        return "\n".join(lines)
+
+    def _postpone_operator_pending(self) -> None:
+        """Leave the batch as it is; nothing joins the training data."""
+        self.complete_pending_btn.setVisible(True)
+        self.complete_pending_btn.setEnabled(True)
+        self.complete_pending_btn.setText("重新檢查已儲存標註")
+        self.operator_instruction_label.setText(
+            "還有標註等待決定，這批尚未加入訓練。按「重新檢查已儲存標註」繼續。"
+        )
+        self.pending_postponed.emit("")
+
+    def _ask_about_label_counts(
+        self, dataset_root: Path, handoff: Path
+    ) -> _CountAnswers:
+        """Have the operator decide each saved label that differs from the product.
+
+        A label they send back simply stays pending, so promotion skips it. The
+        annotation tool must then open again by itself: this page is hidden
+        while a job runs in the background, so a button on it would never be
+        found. Closing a question ends the round without an answer; the program
+        shutting down closes it the same way.
+        """
+        answers = _CountAnswers.ALL_KEPT
+        mismatches = find_label_count_mismatches(
+            dataset_root, self.annotation_classes, handoff
+        )
+        for position, mismatch in enumerate(mismatches, start=1):
+            question = LabelCountDialog(
+                mismatch,
+                self.annotation_classes,
+                position,
+                len(mismatches),
+                self if self.isVisible() else None,
+            )
+            answer = question.exec_()
+            if answer == QDialog.Accepted:
+                confirm_label_counts(mismatch, handoff)
+            elif answer == GO_BACK:
+                answers = _CountAnswers.GOING_BACK
+            else:
+                return _CountAnswers.POSTPONED
+        return answers
 
     def _refresh_operator_workspace(self) -> None:
         """Synchronize LabelImg input with the current job's remaining rows."""
@@ -435,7 +578,7 @@ class AnnotationPanel(QWidget):
             self.operator_instruction_label.setText(
                 "標註工具未正常開啟，請通知工程人員查看錯誤紀錄。"
             )
-            QMessageBox.critical(self, "標註工具錯誤", exit_error)
+            self._stop_annotation("標註工具錯誤", exit_error)
             return
         try:
             if self.annotation_output_dir is None:
@@ -444,7 +587,7 @@ class AnnotationPanel(QWidget):
                 record_label_verification(label_path, self.annotation_output_dir)
         except (OSError, PendingAnnotationError) as exc:
             self.operator_instruction_label.setText("無法確認標註儲存結果。")
-            QMessageBox.critical(self, "標註確認失敗", str(exc))
+            self._stop_annotation("標註確認失敗", str(exc))
             return
         self.operator_instruction_label.setText("正在檢查標註結果…")
         self._complete_operator_pending(automatic=True)
@@ -789,6 +932,7 @@ class AnnotationPanel(QWidget):
     def _on_scan_completed(self, stats: dict) -> None:
         """Handle successful scan completion."""
         self._set_ui_locked(False)
+        unchecked_note = ""
 
         if (
             self.operator_mode_enabled
@@ -806,6 +950,11 @@ class AnnotationPanel(QWidget):
                 return
             total = progress.total_count
             completed = progress.completed_count
+            if progress.unchecked_count:
+                unchecked_note = (
+                    f"\n沒有檢查框數：{progress.unchecked_count} 張"
+                    "（找不到產品的應有數量）"
+                )
             pending_display = [
                 f"{item.image_name} — {item.detail}" for item in progress.pending_items
             ]
@@ -825,6 +974,7 @@ class AnnotationPanel(QWidget):
                 f"✅ 已完成修正：{stats['annotated_images']} "
                 f"({stats['progress_percent']:.1f}%)  |  "
                 f"⏳ 尚待修正：{len(stats['unannotated_images'])}"
+                f"{unchecked_note}"
             )
         else:
             self.annotation_stats_label.setText(
@@ -872,7 +1022,9 @@ class AnnotationPanel(QWidget):
         """Handle scan errors."""
         self._set_ui_locked(False)
         self.annotation_stats_label.setText("掃描失敗")
-        QMessageBox.warning(self, "掃描錯誤", f"掃描過程中發生錯誤：\n{error_msg}")
+        self._tell_operator(
+            QMessageBox.Warning, "掃描錯誤", f"掃描過程中發生錯誤：\n{error_msg}"
+        )
         self.message_logged.emit(f"[ERROR] Scan failed: {error_msg}")
 
     def _set_ui_locked(self, locked: bool) -> None:
@@ -888,8 +1040,7 @@ class AnnotationPanel(QWidget):
     def _launch_labelimg(self) -> None:
         """Launch LabelImg with current settings."""
         if not self.labelimg_launcher.is_installed():
-            QMessageBox.critical(
-                self,
+            self._stop_annotation(
                 "LabelImg 未安裝",
                 "請先安裝 LabelImg:\n\npip install labelImg",
             )
@@ -919,7 +1070,7 @@ class AnnotationPanel(QWidget):
         )
 
         if not success:
-            QMessageBox.critical(self, "錯誤", "準備環境失敗！")
+            self._stop_annotation("錯誤", "準備環境失敗！")
             return
 
         # Launch
@@ -949,8 +1100,8 @@ class AnnotationPanel(QWidget):
             self.message_logged.emit("[INFO] Launched LabelImg")
         else:
             error_detail = self.labelimg_launcher.last_error or "請查看應用程式 log。"
-            QMessageBox.critical(self, "錯誤", f"啟動 LabelImg 失敗！\n\n{error_detail}")
             self.message_logged.emit(f"[ERROR] Failed to launch LabelImg: {error_detail}")
+            self._stop_annotation("錯誤", f"啟動 LabelImg 失敗！\n\n{error_detail}")
 
     def _validate_annotations(self) -> None:
         """Validate annotation files."""
