@@ -3,6 +3,7 @@
 This module initializes the QApplication and launches the MainWindow.
 """
 import argparse
+import logging
 import os
 import sys
 import zipfile
@@ -46,6 +47,14 @@ def _apply_background_resource_policy() -> None:
             f"WARNING: unable to lower background training priority: {exc}",
             file=sys.stderr,
         )
+
+def _report_window_ready(window: int) -> None:
+    """Tell the inspection GUI, which waits for this line, that the tool is up."""
+    try:
+        print(f"WINDOW_READY {window}", flush=True)
+    except OSError as exc:  # the inspection GUI was closed in the meantime
+        logging.getLogger(__name__).info("Nobody is waiting for the window: %s", exc)
+
 
 def main() -> None:
     """Application Entry Point."""
@@ -117,6 +126,7 @@ def main() -> None:
         app.setQuitOnLastWindowClosed(False)
     else:
         window.show()
+        QTimer.singleShot(0, lambda: _report_window_ready(int(window.winId())))
     if handoff_path:
         QTimer.singleShot(
             0, lambda path=handoff_path: window.apply_operator_handoff(path)
