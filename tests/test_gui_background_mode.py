@@ -120,6 +120,9 @@ def test_visible_handoff_still_shows_window_for_manual_resume(
         def show(self):
             events.append(("show",))
 
+        def winId(self):  # noqa: N802 - Qt API name
+            return 1
+
         def apply_operator_handoff(self, path):
             events.append(("handoff", path))
 
