@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.10.1] — 2026-12-30
+
+0.10.0 上的 PATCH，#72 合併當天切版。補訓的驗收關卡改用產線正在用的顏色判定。要和 yolo11_inference 2.8.3 一起更新。
+訓練本身與交接檔（schema 7）沒有改變。
+
 ### Fixed
 - 補訓的驗收關卡（Gate 5）改用產線正在用的顏色。以前用模型資料夾的 `color_stats.json`；產線用的是啟用中發版裡的
   顏色基準，Cable1/A 的資料夾是較舊的一份，所以連產線現用的 1.0.6 也過不了（250 張誤殺 51、退步 43），補訓一定被擋。
