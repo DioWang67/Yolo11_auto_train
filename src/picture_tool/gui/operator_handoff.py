@@ -1320,6 +1320,11 @@ def apply_handoff_to_config(
             "require_disjoint_calibration": True,
         }
     )
+    station_data_dir = (
+        handoff.inference_station_data_dir
+        if handoff.inference_station_data_dir is not None
+        else handoff.inference_models_dir.parent
+    )
     deploy_cfg = training_cfg.setdefault("deploy", {})
     deploy_cfg.update(
         {
@@ -1330,14 +1335,8 @@ def apply_handoff_to_config(
                 if handoff.inference_project_root is not None
                 else handoff.inference_models_dir.parent
             ),
-            "color_revisions_root": str(
-                (
-                    handoff.inference_station_data_dir
-                    if handoff.inference_station_data_dir is not None
-                    else handoff.inference_models_dir.parent
-                )
-                / ".color_revisions"
-            ),
+            "color_revisions_root": str(station_data_dir / ".color_revisions"),
+            "inspection_releases_root": str(station_data_dir / ".inspection_releases"),
             "product": target.product,
             "area": target.area,
             "version": "auto",
@@ -1360,11 +1359,6 @@ def apply_handoff_to_config(
             },
             "force": False,
         }
-    )
-    station_data_dir = (
-        handoff.inference_station_data_dir
-        if handoff.inference_station_data_dir is not None
-        else handoff.inference_models_dir.parent
     )
     acceptance_root = (
         station_data_dir

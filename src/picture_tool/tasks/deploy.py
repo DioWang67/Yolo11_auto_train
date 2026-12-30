@@ -1157,6 +1157,7 @@ def _verify_acceptance_color_revision_contract(
         completed = subprocess.run(
             command,
             cwd=inference_project_root,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1228,6 +1229,16 @@ def _validate_acceptance_color_revision_report(
         raise ValueError(
             "Model acceptance color revision contract has no valid identity."
         )
+
+
+def _line_color_sha256(report: dict[str, Any]) -> str | None:
+    """Return the colour the line's release pins: ``""`` when it checks none.
+
+    ``None`` means the gate judged with the station's colour file, as it does for
+    a product without an active release.
+    """
+    line_release = report.get("line_release") or {}
+    return line_release.get("color_model_sha256")
 
 
 def _bind_validated_acceptance_report(
@@ -1302,8 +1313,13 @@ def _run_model_acceptance_gate(
     candidate_weight: Path,
     color_model: Path | None,
     logger: logging.Logger,
+    inspection_releases_root: Path | None = None,
 ) -> tuple[dict[str, Any], Path | None]:
-    """Run the inference-owned headless gate against a job-scoped bundle."""
+    """Run the inference-owned headless gate against a job-scoped bundle.
+
+    With ``inspection_releases_root`` the runner judges with the colour of the
+    release the line runs; ``color_model`` serves products without a release.
+    """
     ycfg = config.get("yolo_training", {}) or {}
     deploy_cfg = ycfg.get("deploy", {}) or {}
     gate_cfg = deploy_cfg.get("acceptance_gate", {}) or {}
@@ -1420,6 +1436,8 @@ def _run_model_acceptance_gate(
         ]
         if color_model is not None:
             command.extend(["--color-model", str(color_model)])
+        if inspection_releases_root is not None:
+            command.extend(["--inspection-releases-root", str(inspection_releases_root)])
         if not policy_contract["require_all_confirmed"]:
             command.append("--allow-pending")
         if not policy_contract["require_no_errors"]:
@@ -1439,6 +1457,7 @@ def _run_model_acceptance_gate(
             completed = subprocess.run(
                 command,
                 cwd=inference_project_root,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1469,6 +1488,8 @@ def _run_model_acceptance_gate(
             )[-20:]
             for line in diagnostic_lines:
                 logger.warning("%s", line)
+            if diagnostic_lines and not report_path.exists():
+                raise ValueError(f"Deployment blocked by model acceptance gate: {diagnostic_lines[-1]}")
 
         report = _load_model_acceptance_report(report_path, required=True)
         if completed.returncode != 0:
@@ -1524,7 +1545,12 @@ def _run_model_acceptance_gate(
             raise ValueError(
                 "Model acceptance report does not match the candidate config."
             )
-        if candidate.get("color_model_sha256") != expected_color_sha256:
+        if inspection_releases_root is not None and not isinstance(report.get("line_release"), dict):
+            raise ValueError("Model acceptance report does not name the release the line runs.")
+        line_color_sha256 = _line_color_sha256(report)
+        if candidate.get("color_model_sha256") != (
+            expected_color_sha256 if line_color_sha256 is None else line_color_sha256
+        ):
             raise ValueError(
                 "Model acceptance report does not match the candidate color model."
             )
@@ -1705,6 +1731,7 @@ def run_deploy(config: dict, args: Any) -> None:
     if not color_revisions_root.is_absolute():
         color_revisions_root = Path.cwd() / color_revisions_root
     color_revisions_root = color_revisions_root.resolve()
+    raw_releases_root = dcfg.get("inspection_releases_root")
 
     _, run_dir = detect_existing_weights(config)
     if not run_dir or not run_dir.exists():
@@ -1983,7 +2010,12 @@ def run_deploy(config: dict, args: Any) -> None:
             candidate_weight=selected_weights_path,
             color_model=color_source,
             logger=logger,
+            inspection_releases_root=Path(raw_releases_root).resolve() if raw_releases_root else None,
         )
+        if _line_color_sha256(acceptance_report) is not None and color_destination is not None:
+            # The gate judged the release's colour, so a colour file from training is untested.
+            color_source = color_destination if color_destination.is_file() else None
+            color_source_kind = "existing_station"
         _assert_station_config_unchanged(
             station_config_path,
             station_config_snapshot.identity,
@@ -2020,7 +2052,8 @@ def run_deploy(config: dict, args: Any) -> None:
             (acceptance_report.get("candidate") or {}).get(
                 "color_model_sha256"
             )
-            if acceptance_report
+            # Judged with the release's colour, which this deployment leaves alone.
+            if acceptance_report and _line_color_sha256(acceptance_report) is None
             else None
         )
         if (
