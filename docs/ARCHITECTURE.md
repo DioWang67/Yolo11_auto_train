@@ -319,9 +319,9 @@ sequenceDiagram
 1. **準備**：解析目標與路徑，找到 run 目錄，必要時補做 ONNX 匯出，載入並複核 Gate 1–4 的證據。
 2. **取鎖**：建立 `yolo/weights/`，取得站點鎖 `.deploy.lock/`（mkdir 鎖，推論端的設定編輯器和版本切換也用同一把）。
 3. **決定版本與設定**：版本名稱為 `<P>_<A>_v<x.y.z>_<YYYYMMDD>.<ext>`。設定的底稿（`_compose_deploy_config`）：操作員工作而交接檔帶 `station_rules` 時，以**產線規則**為底，只換 `MODEL_OWNED_FIELDS`（weights、model_version、imgsz、current_product、current_area、position_config，取自訓練輸出，沒有就刪），顏色判斷也用這份；操作員工作、站上已有設定卻沒有規則時拒絕（`station_rules_missing`）；其他情況（工程部署、新產品）以訓練輸出的 `detection_config.yaml` 為底。之後保留**站點專屬欄位**（相機、顏色等），並決定位置契約要驗證、保留或停用。`detection_config.yaml` 本身不改，位置 Gate 會比對它的雜湊。
-4. **驗收 Gate**（Gate 5）：以子行程呼叫推論端的 headless runner。
+4. **驗收 Gate**（Gate 5）：以子行程呼叫推論端的 headless runner。帶 `inspection_releases_root` 時（操作員工作一定會帶），推論端用**生效發版**的顏色基準與逐色修訂來判定，和產線相同；沒有發版才用站點的 `color_stats.json`。報告的 `line_release` 記下用了哪個發版。
 5. **開啟交易並寫入權重**：寫入版本化權重、成對 `.training.pt`、別名（`best.onnx` 等）與顏色檔，每個檔案都以「temp 檔＋replace」寫入，並記錄在 rollback journal。
-6. **寫入證據與 manifest**：取得 `deployment-publication.lock`，複核驗收報告與顏色修訂，再寫入 `versions/` 證據、`deployment_manifest.yaml` 和權重旁的 `.manifest.yaml`。
+6. **寫入證據與 manifest**：取得 `deployment-publication.lock`，複核驗收報告、顏色修訂與生效發版（換過就停止），再寫入 `versions/` 證據、`deployment_manifest.yaml` 和權重旁的 `.manifest.yaml`。
 7. **提交點**：再確認一次站點設定沒變，然後**最後才寫 `config.yaml`**（:2264-2273）。在這之前，推論端讀到的一直是舊權重。
 8. **收尾**：成功就刪掉 rollback 目錄；任何 `BaseException` 都依 journal 還原全部檔案。
 

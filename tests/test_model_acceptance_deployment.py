@@ -2237,3 +2237,147 @@ def test_rules_for_another_product_or_area_write_nothing(tmp_path: Path, monkeyp
         run_deploy(config, SimpleNamespace())
 
     assert station_config.read_bytes() == before
+
+
+# -- judging a retrain with the colour of the line's active release ---------------
+
+_COLOR_RULES = {
+    **_PRODUCTION_RULES,
+    "enable_color_check": True,
+    "color_checker_type": "stats",
+    "color_model_path": "models/Cable1/A/yolo/color_stats.json",
+}
+_LINE_COLOR_SHA256 = "1" * 64
+
+
+def _files_under(root: Path) -> dict[str, str]:
+    return {path.relative_to(root).as_posix(): _sha256(path) for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.fixture
+def gated_deploy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Deploy a retrain of a station that runs a release; only the inference runner is replaced."""
+    releases_root = tmp_path / "station_data" / ".inspection_releases"
+    commands: list[list[str]] = []
+    environments: list[dict[str, str]] = []
+
+    def run(
+        *,
+        rules: dict = _COLOR_RULES,
+        line_color: str | None = _LINE_COLOR_SHA256,
+        judged_color: str | None = None,
+        report: bool = True,
+        line_changed_at: str = "",
+        follow_line: bool = True,
+        names_release: bool = True,
+        training_color: bool = False,
+    ) -> Path:
+        config, run_dir, station_config = _rules_deploy_fixture(tmp_path, rules=rules, live=rules)
+        if training_color:
+            (run_dir / "color_stats.json").write_text('{"made_for": "training run"}', encoding="utf-8")
+        station_dir = station_config.parent
+        (station_dir / "color_stats.json").write_text('{"made_for": "model folder"}', encoding="utf-8")
+        inference_root = tmp_path / "inference"
+        runner = inference_root / "app" / "acceptance" / "headless.py"
+        runner.parent.mkdir(parents=True)
+        runner.write_text("# replaced below\n", encoding="utf-8")
+        (inference_root / "config.yaml").write_text("weights: unused.onnx\n", encoding="utf-8")
+        snapshot = inference_root / "acceptance" / "snapshots" / "frozen" / "ground_truth.csv"
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text("sample_id\nsample\n", encoding="utf-8")
+        deploy = config["yolo_training"]["deploy"]
+        deploy["color_revisions_root"] = str(tmp_path / "station_data" / ".color_revisions")
+        if follow_line:
+            deploy["inspection_releases_root"] = str(releases_root)
+        deploy["acceptance_gate"] = {
+            "enabled": True,
+            "dataset_root": str(inference_root / "acceptance"),
+            "snapshot_manifest": str(snapshot),
+            "snapshot_manifest_sha256": _sha256(snapshot),
+        }
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            environments.append(kwargs.get("env") or {})
+            if _is_color_revision_verification(command):
+                stage = "post-run" if len(commands) == 2 else "pre-publish"
+                stopped = stage == line_changed_at
+                reason = "[color-revisions] BLOCKED 產線在驗收之後換了發版" if stopped else ""
+                return subprocess.CompletedProcess(command, 2 if stopped else 0, "", reason)
+            if not report:
+                return subprocess.CompletedProcess(command, 2, "", "warning\n[acceptance] BLOCKED 發版損壞\n")
+            payload = _acceptance_report_payload(command, snapshot_manifest=snapshot)
+            if judged_color is not None or line_color is not None:
+                payload["candidate"]["color_model_sha256"] = line_color if judged_color is None else judged_color
+            if names_release:
+                payload["line_release"] = {"release_id": "r1", "color_model_sha256": line_color}
+            Path(_command_value(command, "--report")).write_text(json.dumps(payload), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, "[acceptance] PASSED\n", "")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        before = _files_under(station_dir)
+        try:
+            run_deploy(config, SimpleNamespace())
+        except ValueError:
+            assert _files_under(station_dir) == before
+            raise
+        assert _files_under(station_dir)["color_stats.json"] == before["color_stats.json"]
+        return station_dir
+
+    return SimpleNamespace(run=run, commands=commands, environments=environments, releases_root=releases_root)
+
+
+def test_retrain_judged_with_the_line_colour_is_deployed(gated_deploy) -> None:
+    station_dir = gated_deploy.run()
+
+    gate_command = gated_deploy.commands[0]
+    assert _command_value(gate_command, "--inspection-releases-root") == str(gated_deploy.releases_root)
+    manifest = yaml.safe_load((station_dir / "deployment_manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["model_acceptance_gate_passed"] is True
+    assert manifest["color_model_sha256"] == _sha256(station_dir / "color_stats.json")
+    evidence = json.loads((station_dir / manifest["model_acceptance_report"]).read_text(encoding="utf-8"))
+    assert evidence["line_release"]["color_model_sha256"] == _LINE_COLOR_SHA256
+
+
+def test_gate_does_not_look_for_a_release_unless_told_where(gated_deploy) -> None:
+    gated_deploy.run(follow_line=False, line_color=None)
+    assert "--inspection-releases-root" not in gated_deploy.commands[0]
+
+
+def test_gate_reads_the_runner_in_the_encoding_it_asked_for(gated_deploy) -> None:
+    gated_deploy.run()
+    assert len(gated_deploy.environments) == 3
+    assert {environment.get("PYTHONIOENCODING") for environment in gated_deploy.environments} == {"utf-8"}
+
+
+def test_retrain_for_a_line_without_colour_check_is_deployed(gated_deploy) -> None:
+    gated_deploy.run(rules={**_COLOR_RULES, "enable_color_check": False}, line_color="")
+
+
+def test_deploy_leaves_a_colour_file_the_gate_never_judged_unpublished(gated_deploy) -> None:
+    rules = {**_COLOR_RULES, "enable_color_check": False}
+    station_dir = gated_deploy.run(rules=rules, line_color="", training_color=True)
+    manifest = yaml.safe_load((station_dir / "deployment_manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["color_model_source"] == "existing_station"
+
+
+def test_gate_rejects_a_report_that_does_not_name_the_release(gated_deploy) -> None:
+    with pytest.raises(ValueError, match="does not name the release"):
+        gated_deploy.run(names_release=False, line_color=None)
+
+
+@pytest.mark.parametrize("line_color", (_LINE_COLOR_SHA256, "", None))
+def test_gate_rejects_a_report_judged_with_another_colour(gated_deploy, line_color: str | None) -> None:
+    with pytest.raises(ValueError, match="does not match the candidate color model"):
+        gated_deploy.run(line_color=line_color, judged_color="2" * 64)
+
+
+def test_gate_names_the_reason_when_the_runner_stops_without_a_report(gated_deploy) -> None:
+    with pytest.raises(ValueError, match="blocked by model acceptance gate: .*發版損壞"):
+        gated_deploy.run(report=False)
+
+
+@pytest.mark.parametrize("stage", ("post-run", "pre-publish"))
+def test_deploy_stops_when_the_line_changed_release(gated_deploy, stage: str) -> None:
+    with pytest.raises(ValueError, match=f"{stage}.*換了發版"):
+        gated_deploy.run(line_changed_at=stage)

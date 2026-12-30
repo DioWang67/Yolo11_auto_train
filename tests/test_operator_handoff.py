@@ -890,6 +890,9 @@ def test_schema6_uses_station_acceptance_and_explicit_deploy_roots(
     assert deploy["color_revisions_root"] == str(
         station_data_dir.resolve() / ".color_revisions"
     )
+    assert deploy["inspection_releases_root"] == str(
+        station_data_dir.resolve() / ".inspection_releases"
+    )
     assert deploy["acceptance_gate"]["enabled"] is True
     assert deploy["acceptance_gate"]["dataset_root"] == str(acceptance_root)
     snapshot_manifest = acceptance_root / "snapshots" / "current" / "ground_truth.csv"
