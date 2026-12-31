@@ -270,27 +270,10 @@ class PipelineManager(QObject):
         except (RuntimeError, OSError) as e:
             self.error_occurred.emit(f"Failed to start pipeline thread: {e}")
 
-    def stop_pipeline(self, timeout_ms: int = 10000) -> None:
-        """Request the pipeline to stop.
-
-        Args:
-            timeout_ms: Max milliseconds to wait for graceful shutdown.
-                        If exceeded, the thread is terminated forcefully.
-        """
+    def stop_pipeline(self) -> None:
+        """Ask it to stop at its next safe point; a killed deployment would leave its lock."""
         if not self.request_pipeline_stop():
             self.status_message.emit("Pipeline is not running.", "info")
-            return
-
-        worker_thread = self.worker_thread
-        if worker_thread is None:
-            return
-        if not worker_thread.wait(timeout_ms):
-            self._logger.warning(
-                "Worker thread did not finish within %d ms — terminating", timeout_ms
-            )
-            worker_thread.terminate()
-            worker_thread.wait(2000)
-            self.error_occurred.emit("Pipeline forcefully terminated (timeout)")
 
     def request_pipeline_stop(self) -> bool:
         """Request cooperative cancellation without blocking the GUI thread."""

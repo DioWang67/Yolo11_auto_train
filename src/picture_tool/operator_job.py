@@ -598,7 +598,7 @@ LAUNCHER_FAILURES: dict[str, tuple[str, str, bool]] = {
     "window-exit": (
         "訓練程式啟動失敗，未開始訓練",
         "The training window exited with an error before it took this job. Its console "
-        "output is in the inference log, or in the job's worker.log for a new-model job.",
+        "output is in the job's worker.log.",
         True,
     ),
 }

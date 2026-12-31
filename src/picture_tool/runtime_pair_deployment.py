@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shutil
-import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -23,6 +22,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import yaml
 
+from picture_tool.deploy_lock import DeployLock, acquire_deploy_lock, release_deploy_lock
 from picture_tool.workspace_paths import WorkspaceConfigurationError, WorkspacePaths
 
 
@@ -216,7 +216,7 @@ def deploy_runtime_pair(
     token = uuid.uuid4().hex
     staged_runtime = weights_dir / f".runtime-pair-{token}.onnx.tmp"
     staged_training = weights_dir / f".runtime-pair-{token}.pt.tmp"
-    lock_dir: Path | None = None
+    deploy_lock: DeployLock | None = None
     published_runtime: Path | None = None
     published_training: Path | None = None
     published_snapshot: Path | None = None
@@ -232,7 +232,7 @@ def deploy_runtime_pair(
             staged_training,
             verification.training_weight_sha256,
         )
-        lock_dir = _acquire_lock(station_dir, lock_timeout)
+        deploy_lock = _acquire_lock(station_dir, lock_timeout)
         _validate_verification_files(verification)
 
         version_tuple = _next_version(weights_dir, product, area)
@@ -325,8 +325,8 @@ def deploy_runtime_pair(
                     candidate.unlink(missing_ok=True)
         staged_runtime.unlink(missing_ok=True)
         staged_training.unlink(missing_ok=True)
-        if lock_dir is not None:
-            _release_lock(lock_dir)
+        if deploy_lock is not None:
+            release_deploy_lock(deploy_lock)
 
 
 def _compare_yolo_outputs(
@@ -479,24 +479,11 @@ def _next_version(weights_dir: Path, product: str, area: str) -> tuple[int, int,
     return (major, minor, patch + 1)
 
 
-def _acquire_lock(station_dir: Path, timeout: float) -> Path:
-    lock_dir = station_dir / ".deploy.lock"
-    deadline = time.monotonic() + max(timeout, 0.0)
-    while True:
-        try:
-            lock_dir.mkdir()
-            return lock_dir
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise RuntimePairError(f"Timed out waiting for deploy lock: {lock_dir}")
-            time.sleep(0.2)
-
-
-def _release_lock(lock_dir: Path) -> None:
+def _acquire_lock(station_dir: Path, timeout: float) -> DeployLock:
     try:
-        lock_dir.rmdir()
-    except FileNotFoundError:
-        return
+        return acquire_deploy_lock(station_dir, timeout)
+    except TimeoutError as exc:
+        raise RuntimePairError(str(exc)) from exc
 
 
 def _write_yaml_atomic(path: Path, payload: Mapping[str, Any]) -> None:

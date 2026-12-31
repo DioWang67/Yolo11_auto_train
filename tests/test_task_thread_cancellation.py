@@ -18,4 +18,4 @@ def test_cancelled_worker_does_not_report_success(tmp_path, monkeypatch):
     worker.run()
 
     assert completed == []
-    assert errors == ["Training was stopped before deployment completed."]
+    assert errors == ["Stopped on request; the log shows the last completed step."]

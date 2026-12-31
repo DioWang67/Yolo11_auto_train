@@ -150,7 +150,7 @@ picture-tool-pipeline describe yolo_train
   2. 每個任務執行前跑一個 before-task hook：如果設定檔 mtime 有變就熱重載 → 重新做 schema 驗證 → 套用 CLI／GUI 覆寫與 `path_resolver` → 自動選擇 device。操作員工作（補訓、新模型）以 `reload_config=False` 執行，不熱重載（§6 步驟 8）。
   3. 呼叫 `skip_fn`；有回傳原因就跳過。
   4. 執行 `run`；拋出例外時，後續任務全部中止。
-- **停止**：`args.stop_event` 在任務之間檢查一次；YOLO 訓練另外在 epoch／batch 結束時檢查。
+- **停止**：`args.stop_event` 在任務之間檢查一次，deploy 寫入站點前再檢查一次；YOLO 訓練另外在 epoch／batch 結束時檢查。
 - **快取**：`pipeline/cache.py` 把 `.task_metadata.json` 寫在輸出目錄。雜湊的是「相對路徑＋檔案大小＋mtime」的 MD5，**不是檔案內容**。
 - **`force`**：`--force` 或 `pipeline.force` 會停用所有 `skip_fn`。
 - **Preflight**（`pipeline/preflight.py`）：**只有 GUI 會跑**，CLI 和 autotrain 都不會。
@@ -317,7 +317,7 @@ sequenceDiagram
 ### 7.2 `run_deploy` 的交易（`tasks/deploy.py`）
 
 1. **準備**：解析目標與路徑，找到 run 目錄，必要時補做 ONNX 匯出，載入並複核 Gate 1–4 的證據。
-2. **取鎖**：建立 `yolo/weights/`，取得站點鎖 `.deploy.lock/`（mkdir 鎖，推論端的設定編輯器和版本切換也用同一把）。
+2. **取鎖**：建立 `yolo/weights/`，取得站點鎖 `.deploy.lock/`（mkdir 鎖，推論端的設定編輯器和版本切換也用同一把）。上鎖後寫入 `owner.json`；遇到主人已不在的鎖會清掉再繼續，見 §12。
 3. **決定版本與設定**：版本名稱為 `<P>_<A>_v<x.y.z>_<YYYYMMDD>.<ext>`。設定的底稿（`_compose_deploy_config`）：操作員工作而交接檔帶 `station_rules` 時，以**產線規則**為底，只換 `MODEL_OWNED_FIELDS`（weights、model_version、imgsz、current_product、current_area、position_config，取自訓練輸出，沒有就刪），顏色判斷也用這份；操作員工作、站上已有設定卻沒有規則時拒絕（`station_rules_missing`）；其他情況（工程部署、新產品）以訓練輸出的 `detection_config.yaml` 為底。之後保留**站點專屬欄位**（相機、顏色等），並決定位置契約要驗證、保留或停用。`detection_config.yaml` 本身不改，位置 Gate 會比對它的雜湊。
 4. **驗收 Gate**（Gate 5）：以子行程呼叫推論端的 headless runner。帶 `inspection_releases_root` 時（操作員工作一定會帶），推論端用**生效發版**的顏色基準與逐色修訂來判定，和產線相同；沒有發版才用站點的 `color_stats.json`。報告的 `line_release` 記下用了哪個發版。
 5. **開啟交易並寫入權重**：寫入版本化權重、成對 `.training.pt`、別名（`best.onnx` 等）與顏色檔，每個檔案都以「temp 檔＋replace」寫入，並記錄在 rollback journal。
@@ -446,14 +446,14 @@ store 根目錄 `S = data/.autotrain`。
 
 | 鎖 | 位置 | 使用者 | 機制 |
 |---|---|---|---|
-| 站點部署鎖 | `models/P/A/yolo/.deploy.lock/` | deploy、runtime-pair、推論端設定編輯器與版本切換 | mkdir |
+| 站點部署鎖 | `models/P/A/yolo/.deploy.lock/` | deploy、runtime-pair、anomalib 部署（共用 `deploy_lock.py`）、推論端設定編輯器與版本切換 | mkdir；訓練端另寫 `owner.json`（PID、電腦、建立時間、lease）。只有「同一台電腦、程序確定不在」才自動清，清的時候用旁邊的 `.deploy.clearing` 檔案鎖擋住其他程序；沒有主人、別台電腦、查不出狀態的都不清 |
 | 發布鎖 | `<color_revisions_root>/locks/deployment-publication.lock` | deploy（有跑驗收 Gate 時）、推論端顏色修訂 | 位元組鎖 |
 | 站點訓練鎖 | `data/.operator_handoff/target_locks/<P>--<A>.lock/owner.json` | 操作員流程 | 目錄 + PID／建立時間 + lease |
 | 資料集 manifest 鎖 | `data/.operator_handoff/dataset_locks/<sha>.lock` | `pending_annotations`、可攜包匯入 | `msvcrt`／`fcntl` + thread lock；行程結束時由作業系統自動釋放 |
 | 可攜匯入鎖、主 manifest 鎖 | `data/.operator_handoff/*.lock` | 同上 | 同上 |
 | autotrain 鎖 | `data/.autotrain/.locks/{runner,pool,datasets}.lock` | autotrain | 同上；runner 的 timeout 為 0，所以同時只能有一個實例 |
 
-GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，LabelImg 是獨立的 OS 行程。
+GUI 執行緒模型：pipeline 在 `WorkerThread`（QThread）中執行，停止與關閉視窗都等它到安全點，不強制終止；LabelImg 是獨立的 OS 行程。
 但**交接驗證、資料快照複製、權重雜湊、標註晉升都在 GUI 執行緒上同步執行**，資料量大時視窗會卡住；背景模式下沒有視窗，所以影響較小。
 
 ---

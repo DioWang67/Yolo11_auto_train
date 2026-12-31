@@ -691,9 +691,9 @@ def deploy_anomalib_run(
     deploy_dir = inference_root / "models" / product / area / "anomalib"
     deploy_dir.mkdir(parents=True, exist_ok=True)
     # Same lock as the YOLO deploy and the station's version switching.
-    from picture_tool.tasks.deploy import _acquire_deploy_lock, _release_deploy_lock
+    from picture_tool.deploy_lock import acquire_deploy_lock, release_deploy_lock
 
-    lock_dir = _acquire_deploy_lock(deploy_dir, timeout_seconds=30.0)
+    deploy_lock = acquire_deploy_lock(deploy_dir, timeout_seconds=30.0)
     try:
         return _write_anomalib_deployment(
             deploy_dir,
@@ -710,7 +710,7 @@ def deploy_anomalib_run(
             warnings=warnings,
         )
     finally:
-        _release_deploy_lock(lock_dir)
+        release_deploy_lock(deploy_lock)
 
 
 class AnomalibDeploymentRefused(RuntimeError):
