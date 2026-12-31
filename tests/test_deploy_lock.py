@@ -223,7 +223,7 @@ def test_a_lock_left_by_a_killed_deployment_is_cleared(station: Path, start, cap
 
 
 def test_a_reused_process_id_is_not_taken_for_the_owner(station: Path) -> None:
-    _leave_lock(station, _owner(process_identity="windows-filetime:1"))
+    _leave_lock(station, _owner(process_identity=f"{_process_identity(os.getpid())}0"))
 
     release_deploy_lock(acquire_deploy_lock(station, 2))
 
