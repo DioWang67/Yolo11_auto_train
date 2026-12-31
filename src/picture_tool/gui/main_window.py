@@ -307,6 +307,7 @@ class MainWindow(QMainWindow):
         self._operator_mode_enabled = False
         self._background_mode = False
         self._close_when_pipeline_stops = False
+        self._stopping = False
         self._operator_heartbeat_failures = 0
         self._operator_heartbeat_timer = QtCore.QTimer(self)
         self._operator_heartbeat_timer.setInterval(5000)
@@ -616,9 +617,13 @@ class MainWindow(QMainWindow):
         """Adapt the boolean command result to Qt's void signal contract."""
         self.start_pipeline()
 
-    def _close_window(self) -> None:
-        """Adapt QMainWindow.close() to Qt timer's void callback contract."""
-        self.close()
+    def _finish_pending_close(self) -> None:
+        """Close if that was asked for, once the thread has tidied up after its last signal."""
+        if self.manager.is_running():
+            QtCore.QTimer.singleShot(50, self._finish_pending_close)
+        elif self._close_when_pipeline_stops:
+            self._close_when_pipeline_stops = False
+            self.close()
 
     def start_pipeline(self) -> bool:
         """Start the pipeline with selected tasks"""
@@ -1217,12 +1222,13 @@ class MainWindow(QMainWindow):
                 message="正在安全停止模型更新",
             )
             self._request_operator_pipeline_stop()
-            if hasattr(self, "start_btn"):
-                self.start_btn.setEnabled(False)
-        else:
+        elif not self._stopping:
+            self._stopping = self.manager.is_running()
             self.manager.stop_pipeline()
-            if hasattr(self, "start_btn"):
-                self.start_btn.setEnabled(True)
+            if self._stopping:
+                self.status_label.setText("正在停止，完成目前步驟後結束")
+        if hasattr(self, "start_btn"):
+            self.start_btn.setEnabled(self._operator_handoff_target is None and not self._stopping)
         if hasattr(self, "stop_btn"):
             self.stop_btn.setEnabled(False)
 
@@ -1345,12 +1351,10 @@ class MainWindow(QMainWindow):
             and self.manager.worker_thread
             and self.manager.worker_thread.isRunning()
         ):
-            if self._operator_handoff_target is not None:
-                self._close_when_pipeline_stops = True
-                self.stop_pipeline()
-                event.ignore()
-                return
-            self.manager.stop_pipeline()
+            self._close_when_pipeline_stops = True
+            self.stop_pipeline()
+            event.ignore()
+            return
         self._clear_operator_job_process()
         self._stop_operator_job_heartbeat()
         super().closeEvent(event)
@@ -1524,9 +1528,7 @@ class MainWindow(QMainWindow):
                         "訓練與部署驗收摘要",
                         acceptance_message,
                     )
-            if self._close_when_pipeline_stops:
-                self._close_when_pipeline_stops = False
-                QtCore.QTimer.singleShot(0, self._close_window)
+        self._finish_pending_close()
 
     def on_pipeline_error(self, message: str):
         """Handle pipeline error."""
@@ -1550,10 +1552,11 @@ class MainWindow(QMainWindow):
             self._stop_operator_job_heartbeat()
             self._operator_handoff = None
             self._operator_cancel_requested = False
-        self.log_message(f"[ERROR] Pipeline failed: {message}")
+        stopped = self._stopping or operator_was_cancelled
+        self.log_message(f"[INFO] Pipeline stopped: {message}" if stopped else f"[ERROR] Pipeline failed: {message}")
         self._reset_ui_state()
         if hasattr(self, "status_label"):
-            self.status_label.setText("Pipeline Error")
+            self.status_label.setText("Pipeline Stopped" if stopped else "Pipeline Error")
         if hasattr(self, "training_metrics"):
             self.training_metrics.reset()
         if operator_target is not None:
@@ -1569,9 +1572,7 @@ class MainWindow(QMainWindow):
                     f"{operator_target.product}/{operator_target.area} 未部署。\n\n"
                     f"{operator_message}",
                 )
-            if self._close_when_pipeline_stops:
-                self._close_when_pipeline_stops = False
-                QtCore.QTimer.singleShot(0, self._close_window)
+        self._finish_pending_close()
 
     def on_task_started(self, task_name: str):
         """Handle task start."""
@@ -1598,6 +1599,7 @@ class MainWindow(QMainWindow):
 
     def _reset_ui_state(self):
         """Re-enable controls after run."""
+        self._stopping = False
         if hasattr(self, "start_btn"):
             self.start_btn.setEnabled(True)
         if hasattr(self, "stop_btn"):

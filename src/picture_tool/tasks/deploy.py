@@ -26,6 +26,7 @@ from typing import Any, BinaryIO, List, Tuple
 
 import yaml
 
+from picture_tool.deploy_lock import acquire_deploy_lock, release_deploy_lock
 from picture_tool.exception_notes import add_exception_note
 from picture_tool.pending_annotations import _class_schema_hash
 from picture_tool.pipeline.core import Task
@@ -248,46 +249,6 @@ def _resolve_version(
 
     latest = max(existing)
     return (latest[0], latest[1], latest[2] + 1)
-
-
-def _acquire_deploy_lock(dest_dir: Path, timeout_seconds: float) -> Path:
-    """Create a per-target lock directory around versioning and file writes.
-
-    Args:
-        dest_dir: Target ``models/<product>/<area>/yolo`` directory.
-        timeout_seconds: Maximum seconds to wait for a previous deploy.
-
-    Returns:
-        Created lock directory path.
-
-    Raises:
-        TimeoutError: If another deploy keeps the lock too long.
-    """
-    lock_dir = dest_dir / ".deploy.lock"
-    deadline = time.monotonic() + max(timeout_seconds, 0.0)
-    while True:
-        try:
-            lock_dir.mkdir()
-            return lock_dir
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out waiting for deploy lock at {lock_dir}.")
-            time.sleep(0.2)
-
-
-def _release_deploy_lock(lock_dir: Path) -> None:
-    """Release a deploy lock created by this process."""
-    try:
-        lock_dir.rmdir()
-    except FileNotFoundError:
-        return
-    except OSError as exc:
-        _DEPLOY_LOGGER.warning(
-            "Deployment lock cleanup was deferred; remove the retained lock "
-            "after verifying no deployment is active: lock_dir=%s error=%s",
-            lock_dir,
-            exc,
-        )
 
 
 def _acquire_color_revision_publication_lock(
@@ -1869,7 +1830,7 @@ def run_deploy(config: dict, args: Any) -> None:
         )
     station_config_path = dest_dir / "config.yaml"
 
-    lock_dir = _acquire_deploy_lock(dest_dir, float(dcfg.get("lock_timeout", 30.0)))
+    deploy_lock = acquire_deploy_lock(dest_dir, float(dcfg.get("lock_timeout", 30.0)))
     transaction: _DeploymentTransaction | None = None
     publication_lock: _ColorRevisionPublicationLock | None = None
     try:
@@ -2428,7 +2389,7 @@ def run_deploy(config: dict, args: Any) -> None:
     finally:
         if publication_lock is not None:
             publication_lock.release(logger)
-        _release_deploy_lock(lock_dir)
+        release_deploy_lock(deploy_lock)
 
 
 TASKS: List[Any] = [

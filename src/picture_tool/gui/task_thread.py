@@ -137,7 +137,7 @@ class WorkerThread(QThread):
                 self.finished_signal.emit()
             else:
                 self.error_occurred.emit(
-                    "Training was stopped before deployment completed."
+                    "Stopped on request; the log shows the last completed step."
                 )
         except (PipelineError, RuntimeError, OSError, ValueError) as exc:  # pragma: no cover
             logger.exception(f"Pipeline execution failed: {exc}")
