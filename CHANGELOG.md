@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+---
+
+## [0.10.2] — 2026-12-31
+
+0.10.1 上的 PATCH，#74 合併當天切版。部署中斷留下的鎖會自動清掉，停止不再強制終止。和 yolo11_inference 2.8.4 一起或分開更新都可以。
+訓練本身與交接檔（schema 7）沒有改變。
+
 ### Fixed
 - 部署程序被強制結束後，下一次部署不會再一直逾時。站點鎖 `.deploy.lock/` 現在有 `owner.json`，記錄是哪個程序上的鎖。
   確定那個程序已經不在這台電腦上時，下一次部署會清掉殘留的鎖、寫一筆警告，然後繼續。
